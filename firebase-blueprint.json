@@ -1,0 +1,158 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile stored at /users/{userId}. Contains PII (email, phone) strictly restricted to the owning user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "User display name (1-60 chars)." },
+        "email": { "type": "string", "description": "User email address from Google Sign-In (private)." },
+        "photoUrl": { "type": "string", "description": "Optional avatar photo URL." },
+        "about": { "type": "string", "description": "Short bio/status line (0-140 chars)." },
+        "phone": { "type": "string", "description": "Optional phone label (private, 0-30 chars)." },
+        "online": { "type": "boolean", "description": "Whether the user is currently active." },
+        "lastSeenAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last activity." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Immutable creation timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last update timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "email", "about", "online", "createdAt", "updatedAt"]
+    },
+    "DirectoryEntry": {
+      "title": "DirectoryEntry",
+      "description": "Public discoverable profile without PII (no email/phone) stored at /directory/{userId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID." },
+        "displayName": { "type": "string", "description": "Display name (1-60 chars)." },
+        "photoUrl": { "type": "string", "description": "Optional avatar URL." },
+        "about": { "type": "string", "description": "Short about text (0-140 chars)." },
+        "online": { "type": "boolean", "description": "Online presence flag." },
+        "visibility": { "type": "string", "enum": ["public"], "description": "Always 'public' for directory listing queries." },
+        "lastSeenAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last activity." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Immutable creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last update timestamp." }
+      },
+      "required": ["userId", "displayName", "about", "online", "visibility", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "A direct, group, or saved-messages chat room stored at /conversations/{conversationId}.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["direct", "group", "self"], "description": "Conversation kind." },
+        "title": { "type": "string", "description": "Conversation title or group name (1-80 chars)." },
+        "description": { "type": "string", "description": "Optional group description (0-240 chars)." },
+        "avatarColor": { "type": "integer", "description": "Avatar palette index (0-7)." },
+        "createdBy": { "type": "string", "description": "UID of conversation creator." },
+        "memberUids": { "type": "array", "description": "Bounded list of participant UIDs (1-50)." },
+        "memberNames": { "type": "object", "description": "Map of UID to display name for quick rendering." },
+        "lastMessageText": { "type": "string", "description": "Preview snippet of latest message (0-300 chars)." },
+        "lastMessageSenderId": { "type": "string", "description": "UID of last message sender." },
+        "lastMessageSenderName": { "type": "string", "description": "Name of last message sender." },
+        "lastMessageType": { "type": "string", "enum": ["text", "image", "voice", "call", "system"], "description": "Kind of latest message." },
+        "lastMessageStatus": { "type": "string", "enum": ["sent", "delivered", "read"], "description": "Delivery status of latest message." },
+        "unreadCounts": { "type": "object", "description": "Map of UID to unread integer count." },
+        "mutedBy": { "type": "array", "description": "Optional list of UIDs who muted this chat." },
+        "pinnedBy": { "type": "array", "description": "Optional list of UIDs who pinned this chat." },
+        "lastMessageAt": { "type": "string", "format": "date-time", "description": "Timestamp of last message." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Immutable creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last update timestamp." }
+      },
+      "required": [
+        "type", "title", "avatarColor", "createdBy", "memberUids", "memberNames",
+        "lastMessageText", "lastMessageSenderId", "lastMessageSenderName",
+        "lastMessageType", "lastMessageStatus", "unreadCounts", "createdAt", "updatedAt"
+      ]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Individual message inside /conversations/{conversationId}/messages/{messageId}.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string", "description": "Parent conversation ID." },
+        "senderId": { "type": "string", "description": "UID of message author." },
+        "senderName": { "type": "string", "description": "Display name of message author." },
+        "memberUids": { "type": "array", "description": "Denormalized participant UIDs matching parent conversation." },
+        "text": { "type": "string", "description": "Message body (0-2000 chars)." },
+        "type": { "type": "string", "enum": ["text", "image", "voice", "call", "system"], "description": "Message content type." },
+        "status": { "type": "string", "enum": ["sent", "delivered", "read"], "description": "Delivery receipt status." },
+        "attachmentName": { "type": "string", "description": "Optional local attachment filename label." },
+        "attachmentUri": { "type": "string", "description": "Optional local content URI reference." },
+        "voiceDurationSec": { "type": "integer", "description": "Optional duration in seconds for voice notes." },
+        "replyToId": { "type": "string", "description": "Optional replied-to message ID." },
+        "replyToText": { "type": "string", "description": "Optional quoted snippet of replied-to message." },
+        "replyToSender": { "type": "string", "description": "Optional sender name of replied-to message." },
+        "reactions": { "type": "object", "description": "Map of UID to emoji string." },
+        "starredBy": { "type": "array", "description": "Bounded list of UIDs who starred this message." },
+        "deleted": { "type": "boolean", "description": "True when soft-deleted by sender." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Immutable creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last update timestamp." }
+      },
+      "required": [
+        "conversationId", "senderId", "senderName", "memberUids",
+        "text", "type", "status", "reactions", "starredBy", "deleted", "createdAt", "updatedAt"
+      ]
+    },
+    "StatusUpdate": {
+      "title": "StatusUpdate",
+      "description": "Short 24-hour text status card stored at /statuses/{statusId}.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID of status author." },
+        "userName": { "type": "string", "description": "Display name of author." },
+        "userPhotoUrl": { "type": "string", "description": "Optional avatar URL." },
+        "text": { "type": "string", "description": "Status message text (1-280 chars)." },
+        "backgroundColorIndex": { "type": "integer", "description": "Gradient theme index (0-7)." },
+        "visibility": { "type": "string", "enum": ["public"], "description": "Always 'public' for updates feed query." },
+        "viewedBy": { "type": "array", "description": "Bounded list of UIDs who viewed this status." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Immutable creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last update timestamp." }
+      },
+      "required": ["userId", "userName", "text", "backgroundColorIndex", "visibility", "viewedBy", "createdAt", "updatedAt"]
+    },
+    "CallLog": {
+      "title": "CallLog",
+      "description": "Per-user call history entry stored at /users/{userId}/calls/{callId}.",
+      "type": "object",
+      "properties": {
+        "peerId": { "type": "string", "description": "UID or identifier of other participant." },
+        "peerName": { "type": "string", "description": "Display name of other participant." },
+        "peerPhotoUrl": { "type": "string", "description": "Optional avatar URL." },
+        "conversationId": { "type": "string", "description": "Optional linked conversation ID." },
+        "callType": { "type": "string", "enum": ["voice", "video"], "description": "Voice or video call." },
+        "direction": { "type": "string", "enum": ["outgoing", "incoming", "missed"], "description": "Call direction." },
+        "durationSec": { "type": "integer", "description": "Duration in seconds (0-86400)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Immutable creation timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last update timestamp." }
+      },
+      "required": ["peerId", "peerName", "callType", "direction", "durationSec", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles strictly accessible only by the owner."
+    },
+    "/users/{userId}/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallLog" },
+      "description": "User-scoped call history logs."
+    },
+    "/directory/{userId}": {
+      "schema": { "$ref": "#/entities/DirectoryEntry" },
+      "description": "Public signed-in user directory with no PII."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Direct, group, and saved-messages conversations."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Messages inside a conversation with denormalized memberUids."
+    },
+    "/statuses/{statusId}": {
+      "schema": { "$ref": "#/entities/StatusUpdate" },
+      "description": "Public 24-hour status updates shared with signed-in users."
+    }
+  }
+}

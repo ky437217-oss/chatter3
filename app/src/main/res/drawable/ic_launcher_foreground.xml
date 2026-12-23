@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer soft floating rounded message pill (safe inside 66dp center) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,34 L72,34 C77.52,34 82,38.48 82,44 L82,58 C82,63.52 77.52,68 72,68 L50,68 L38,77 L40,68 L34,68 C28.48,68 24,63.52 24,58 L24,44 C24,38.48 28.48,34 34,34 Z" />
+    <!-- Accent indigo inner dots -->
+    <path
+        android:fillColor="#4F46E5"
+        android:pathData="M43,51 m-3.5,0 a3.5,3.5 0,1 1,7 0 a3.5,3.5 0,1 1,-7 0" />
+    <path
+        android:fillColor="#06B6D4"
+        android:pathData="M54,51 m-3.5,0 a3.5,3.5 0,1 1,7 0 a3.5,3.5 0,1 1,-7 0" />
+    <path
+        android:fillColor="#F43F5E"
+        android:pathData="M65,51 m-3.5,0 a3.5,3.5 0,1 1,7 0 a3.5,3.5 0,1 1,-7 0" />
+    <!-- AI sparkle accent top-right -->
+    <path
+        android:fillColor="#22D3EE"
+        android:pathData="M78,24 L79.8,29.2 L85,31 L79.8,32.8 L78,38 L76.2,32.8 L71,31 L76.2,29.2 Z" />
+</vector>
