@@ -14,11 +14,11 @@
       },
       "oauth_client": [
         {
-          "client_id": "629405887496-i8lnb88pcteuq2jh41vuam50ds8i1ee9.apps.googleusercontent.com",
+          "client_id": "629405887496-k314etdphq8au73mnrbasibu2h81o2e2.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
             "package_name": "com.aistudio.chatter.kqvrmx",
-            "certificate_hash": "e587dabbe2f419262c15e6239d1b2bb05bb09105"
+            "certificate_hash": "2c12a0d8ae93532a93c92967fd825b065b0836c9"
           }
         },
         {
