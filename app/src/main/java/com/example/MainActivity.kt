@@ -102,6 +102,7 @@ import com.example.data.DirectoryEntry
 import com.example.data.MainTab
 import com.example.data.UiState
 import com.example.data.configureAppCheck
+import com.example.data.hasInjectedDebugToken
 import com.example.data.performSignOut
 import com.example.ui.components.AvatarCircle
 import com.example.ui.screens.ActiveCallScreen
@@ -214,6 +215,9 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (hasInjectedDebugToken(intent)) {
+            configureAppCheck(this, intent)
+        }
         consumeNotificationIntent(intent)
     }
 

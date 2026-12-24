@@ -51,6 +51,9 @@ internal fun resolveAppCheckProviderMode(
     }
 }
 
+fun hasInjectedDebugToken(intent: Intent?): Boolean =
+    !intent?.getStringExtra(DEBUG_TOKEN_EXTRA).isNullOrBlank()
+
 private fun resolveValidRecaptchaSiteKey(context: Context): String? {
     val resId = context.resources.getIdentifier(
         RECAPTCHA_SITE_KEY_RES,
@@ -119,7 +122,10 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     )
                     AppCheckState.activeProviderName = "reCAPTCHA Enterprise"
                     AppCheckState.lastInitError = null
-                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed (debug=${BuildConfig.DEBUG}).")
+                    Log.d(
+                        TAG,
+                        "RecaptchaAppCheckProviderFactory installed (debug=${BuildConfig.DEBUG}, pkg=${context.packageName})."
+                    )
                 } else {
                     val msg = "recaptcha_site_key missing, blank, or pending placeholder."
                     AppCheckState.activeProviderName = "Unavailable"
@@ -132,9 +138,9 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                     DebugAppCheckProviderFactory.getInstance()
                 )
-                AppCheckState.activeProviderName = "Debug Provider (unregistered token)"
-                AppCheckState.lastInitError = "No injected debug token or valid reCAPTCHA site key found."
-                Log.w(TAG, "No debug token or recaptcha_site_key found; installed DebugAppCheckProviderFactory.")
+                AppCheckState.activeProviderName = "Debug Provider (device token)"
+                AppCheckState.lastInitError = "No injected debug token found in launch intent."
+                Log.w(TAG, "No debug token found in Intent extra; installed DebugAppCheckProviderFactory.")
             }
         }
     } catch (e: Exception) {

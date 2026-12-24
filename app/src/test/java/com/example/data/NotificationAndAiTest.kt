@@ -74,7 +74,7 @@ class NotificationAndAiTest {
                 hasValidRecaptchaSiteKey = true
             )
         )
-        // Real phone installing debug APK (no injected token) uses reCAPTCHA Enterprise
+        // Non-preview Debug APK with valid reCAPTCHA site key uses reCAPTCHA Enterprise
         assertEquals(
             AppCheckProviderMode.RECAPTCHA,
             resolveAppCheckProviderMode(
@@ -84,7 +84,7 @@ class NotificationAndAiTest {
                 hasValidRecaptchaSiteKey = true
             )
         )
-        // Debug build without token or valid key falls back to Debug provider
+        // Debug build without token or valid key also uses Debug provider
         assertEquals(
             AppCheckProviderMode.DEBUG_FALLBACK,
             resolveAppCheckProviderMode(
