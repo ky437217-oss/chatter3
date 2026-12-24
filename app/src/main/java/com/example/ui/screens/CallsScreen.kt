@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallMade
 import androidx.compose.material.icons.automirrored.rounded.CallMissed
@@ -22,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.CallReceived
 import androidx.compose.material.icons.rounded.AddIcCall
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -30,6 +34,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,14 +45,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.CallLog
 import com.example.data.DirectoryEntry
+import com.example.data.PhoneUtils
+import com.example.data.SavedContact
 import com.example.data.UiState
 import com.example.ui.components.AvatarCircle
 import com.example.ui.components.ErrorStatePane
@@ -60,11 +69,16 @@ fun CallsScreen(
     currentUserId: String,
     callsState: UiState<List<CallLog>>,
     directory: List<DirectoryEntry>,
+    savedContacts: List<SavedContact> = emptyList(),
+    onStartCall: (peerId: String, peerName: String, photoUrl: String?, callType: String) -> Unit = { _, _, _, _ -> },
     onLogCall: (peerId: String, peerName: String, photoUrl: String?, callType: String, direction: String, durationSec: Long) -> Unit,
     onDeleteCall: (String) -> Unit,
-    onOpenCallConversation: (String) -> Unit
+    onOpenCallConversation: (String) -> Unit,
+    onNotify: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
     var showLogDialog by remember { mutableStateOf(false) }
+    var showDialDialog by remember { mutableStateOf(false) }
 
     when (callsState) {
         is UiState.Loading -> LoadingCenter()
@@ -87,13 +101,23 @@ fun CallsScreen(
                             text = "Recent",
                             style = MaterialTheme.typography.titleLarge
                         )
-                        TextButton(
-                            onClick = { showLogDialog = true },
-                            modifier = Modifier.testTag("log_call_button")
-                        ) {
-                            Icon(Icons.Rounded.AddIcCall, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Log call")
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(
+                                onClick = { showDialDialog = true },
+                                modifier = Modifier.testTag("new_call_dial_button")
+                            ) {
+                                Icon(Icons.Rounded.Dialpad, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Call / Dial")
+                            }
+                            TextButton(
+                                onClick = { showLogDialog = true },
+                                modifier = Modifier.testTag("log_call_button")
+                            ) {
+                                Icon(Icons.Rounded.AddIcCall, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Log")
+                            }
                         }
                     }
                 }
@@ -120,19 +144,19 @@ fun CallsScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = stringResource(R.string.empty_calls_subtitle),
+                                text = "Start an in-app voice or video call with anyone on Chatter, or dial any phone number.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
                             Spacer(modifier = Modifier.height(20.dp))
                             Button(
-                                onClick = { showLogDialog = true },
+                                onClick = { showDialDialog = true },
                                 shape = RoundedCornerShape(16.dp)
                             ) {
-                                Icon(Icons.Rounded.AddIcCall, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Log a call")
+                                Text("Start a call")
                             }
                         }
                     }
@@ -142,6 +166,12 @@ fun CallsScreen(
                             log = log,
                             onClick = {
                                 log.conversationId?.takeIf { it.isNotBlank() }?.let(onOpenCallConversation)
+                            },
+                            onVoiceCall = {
+                                onStartCall(log.peerId, log.peerName, log.peerPhotoUrl, "voice")
+                            },
+                            onVideoCall = {
+                                onStartCall(log.peerId, log.peerName, log.peerPhotoUrl, "video")
                             },
                             onDelete = { onDeleteCall(log.id) }
                         )
@@ -154,6 +184,32 @@ fun CallsScreen(
                 }
             }
         }
+    }
+
+    if (showDialDialog) {
+        StartCallOrDialDialog(
+            currentUserId = currentUserId,
+            directory = directory,
+            savedContacts = savedContacts,
+            onDismiss = { showDialDialog = false },
+            onStartInApp = { peerId, peerName, photo, callType ->
+                showDialDialog = false
+                onStartCall(peerId, peerName, photo, callType)
+            },
+            onDialPhone = { raw ->
+                val tel = PhoneUtils.toDialUriString(raw)
+                if (tel != null) {
+                    showDialDialog = false
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse(tel)))
+                    }.onFailure {
+                        onNotify("No phone dialer available on this device.")
+                    }
+                } else {
+                    onNotify("Enter a valid phone number.")
+                }
+            }
+        )
     }
 
     if (showLogDialog) {
@@ -173,6 +229,8 @@ fun CallsScreen(
 private fun CallLogRow(
     log: CallLog,
     onClick: () -> Unit,
+    onVoiceCall: () -> Unit,
+    onVideoCall: () -> Unit,
     onDelete: () -> Unit
 ) {
     val directionIcon = when (log.direction) {
@@ -190,15 +248,11 @@ private fun CallLogRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = !log.conversationId.isNullOrBlank(), onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AvatarCircle(
-            name = log.peerName,
-            photoUrl = log.peerPhotoUrl,
-            size = 48.dp
-        )
-        Spacer(modifier = Modifier.width(14.dp))
+        AvatarCircle(name = log.peerName, photoUrl = log.peerPhotoUrl, size = 48.dp)
+        Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = log.peerName,
@@ -224,20 +278,88 @@ private fun CallLogRow(
                 )
             }
         }
-        Icon(
-            imageVector = if (log.callType == "video") Icons.Rounded.Videocam else Icons.Rounded.Call,
-            contentDescription = log.callType,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp)
-        )
+        IconButton(onClick = onVoiceCall) {
+            Icon(Icons.Rounded.Call, contentDescription = "Voice call", tint = MaterialTheme.colorScheme.primary)
+        }
+        IconButton(onClick = onVideoCall) {
+            Icon(Icons.Rounded.Videocam, contentDescription = "Video call", tint = MaterialTheme.colorScheme.primary)
+        }
         IconButton(onClick = onDelete) {
-            Icon(
-                imageVector = Icons.Rounded.DeleteOutline,
-                contentDescription = "Delete call log",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete call log", tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+}
+
+@Composable
+private fun StartCallOrDialDialog(
+    currentUserId: String,
+    directory: List<DirectoryEntry>,
+    savedContacts: List<SavedContact>,
+    onDismiss: () -> Unit,
+    onStartInApp: (peerId: String, peerName: String, photoUrl: String?, callType: String) -> Unit,
+    onDialPhone: (String) -> Unit
+) {
+    val peers = remember(directory, currentUserId) {
+        directory.filter { it.userId != currentUserId }
+    }
+    var phoneDraft by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Start call or dial") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = phoneDraft,
+                    onValueChange = { if (it.length <= 20) phoneDraft = it },
+                    label = { Text("Dial phone number") },
+                    placeholder = { Text("+91 98765 43210") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = { onDialPhone(phoneDraft) },
+                    enabled = PhoneUtils.normalizePhoneDigits(phoneDraft) != null,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Dialpad, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Call via Phone Dialer")
+                }
+
+                if (peers.isNotEmpty() || savedContacts.any { !it.linkedUserId.isNullOrBlank() }) {
+                    HorizontalDivider()
+                    Text("In-app Voice / Video", style = MaterialTheme.typography.labelMedium)
+                    peers.take(5).forEach { entry ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AvatarCircle(name = entry.displayName, photoUrl = entry.photoUrl, size = 34.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = entry.displayName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            IconButton(onClick = { onStartInApp(entry.userId, entry.displayName, entry.photoUrl, "voice") }) {
+                                Icon(Icons.Rounded.Call, contentDescription = "Voice call", tint = MaterialTheme.colorScheme.primary)
+                            }
+                            IconButton(onClick = { onStartInApp(entry.userId, entry.displayName, entry.photoUrl, "video") }) {
+                                Icon(Icons.Rounded.Videocam, contentDescription = "Video call", tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
 }
 
 @Composable

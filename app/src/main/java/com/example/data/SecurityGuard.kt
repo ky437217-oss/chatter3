@@ -18,7 +18,9 @@ object SecurityGuard {
         POST_STATUS("posting statuses", maxRequests = 3, windowMs = 60_000L),
         CREATE_GROUP("creating groups", maxRequests = 3, windowMs = 60_000L),
         AI_REQUEST("AI requests", maxRequests = 8, windowMs = 60_000L),
-        PROFILE_UPDATE("profile updates", maxRequests = 5, windowMs = 30_000L)
+        PROFILE_UPDATE("profile updates", maxRequests = 5, windowMs = 30_000L),
+        ADD_CONTACT("adding contacts", maxRequests = 10, windowMs = 60_000L),
+        START_CALL("starting calls", maxRequests = 6, windowMs = 30_000L)
     }
 
     sealed class RateLimitResult {

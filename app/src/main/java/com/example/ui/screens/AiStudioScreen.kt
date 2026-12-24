@@ -1,8 +1,19 @@
 package com.example.ui.screens
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,14 +42,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.FactCheck
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -57,6 +74,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -75,8 +93,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AiChatBubble
+import com.example.data.AndroidProtectionHelper
 import com.example.data.MessageDecision
+import com.example.data.RewriteTone
 import com.example.data.UiState
+import java.util.Locale
 
 private val AI_STARTERS = listOf(
     "Draft a polite late reply",
@@ -96,16 +117,64 @@ fun AiStudioScreen(
     messages: List<AiChatBubble>,
     isBusy: Boolean,
     assistantError: String?,
+    canRetry: Boolean = false,
+    connectionState: UiState<Long>? = null,
+    translationState: UiState<String>? = null,
     decisionState: UiState<MessageDecision>?,
     onSendPrompt: (String) -> Unit,
+    onSendImagePrompt: (Bitmap, String) -> Unit = { _, _ -> },
+    onRetryLastPrompt: () -> Unit = {},
+    onCheckConnection: () -> Unit = {},
     onResetChat: () -> Unit,
+    onTranslate: (String, String, RewriteTone?) -> Unit = { _, _, _ -> },
+    onClearTranslation: () -> Unit = {},
     onAnalyzeMessage: (String) -> Unit,
     onClearDecision: () -> Unit,
     onSaveToNotes: (String) -> Unit,
     onNotify: (String) -> Unit
 ) {
-    var selectedMode by remember { mutableIntStateOf(0) } // 0 = Assistant, 1 = Check & Decide
-    val modes = listOf("Assistant", "Check & Decide")
+    val context = LocalContext.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    var ttsReady by remember { mutableStateOf(false) }
+    val tts = remember(context) {
+        var instance: TextToSpeech? = null
+        runCatching {
+            instance = TextToSpeech(context.applicationContext) { status ->
+                val ready = status == TextToSpeech.SUCCESS
+                mainHandler.post {
+                    ttsReady = ready
+                    if (ready) {
+                        runCatching { instance?.language = Locale.getDefault() }
+                    }
+                }
+            }
+        }
+        instance
+    }
+    DisposableEffect(tts) {
+        onDispose {
+            mainHandler.removeCallbacksAndMessages(null)
+            runCatching {
+                tts?.stop()
+                tts?.shutdown()
+            }
+        }
+    }
+
+    val speakText: (String) -> Unit = { raw ->
+        if (ttsReady && tts != null) {
+            runCatching {
+                tts.speak(raw.take(800), TextToSpeech.QUEUE_FLUSH, null, "chatter_ai_tts")
+            }.onFailure {
+                onNotify("Speech playback unavailable on this device")
+            }
+        } else {
+            onNotify("Text-to-speech is not ready on this device")
+        }
+    }
+
+    var selectedMode by remember { mutableIntStateOf(0) } // 0 = Assistant, 1 = Translate, 2 = Check
+    val modes = listOf("Assistant", "Translate", "Check")
 
     Column(
         modifier = Modifier
@@ -118,13 +187,18 @@ fun AiStudioScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
             modes.forEachIndexed { index, label ->
+                val icon = when (index) {
+                    0 -> Icons.Rounded.AutoAwesome
+                    1 -> Icons.Rounded.Translate
+                    else -> Icons.Rounded.Schedule
+                }
                 SegmentedButton(
                     selected = selectedMode == index,
                     onClick = { selectedMode = index },
                     shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size),
                     icon = {
                         Icon(
-                            imageVector = if (index == 0) Icons.Rounded.AutoAwesome else Icons.Rounded.FactCheck,
+                            imageVector = icon,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
@@ -141,18 +215,31 @@ fun AiStudioScreen(
             label = "ai_studio_mode",
             modifier = Modifier.weight(1f)
         ) { mode ->
-            if (mode == 0) {
-                AiAssistantPane(
+            when (mode) {
+                0 -> AiAssistantPane(
                     messages = messages,
                     isBusy = isBusy,
                     error = assistantError,
+                    canRetry = canRetry,
+                    connectionState = connectionState,
                     onSendPrompt = onSendPrompt,
+                    onSendImagePrompt = onSendImagePrompt,
+                    onRetryLastPrompt = onRetryLastPrompt,
+                    onCheckConnection = onCheckConnection,
                     onResetChat = onResetChat,
                     onSaveToNotes = onSaveToNotes,
+                    onSpeak = speakText,
                     onNotify = onNotify
                 )
-            } else {
-                MessageDecisionPane(
+                1 -> AiTranslatePane(
+                    translationState = translationState,
+                    onTranslate = onTranslate,
+                    onClear = onClearTranslation,
+                    onSaveToNotes = onSaveToNotes,
+                    onSpeak = speakText,
+                    onNotify = onNotify
+                )
+                else -> MessageDecisionPane(
                     decisionState = decisionState,
                     onAnalyzeMessage = onAnalyzeMessage,
                     onClearDecision = onClearDecision
@@ -168,14 +255,48 @@ private fun AiAssistantPane(
     messages: List<AiChatBubble>,
     isBusy: Boolean,
     error: String?,
+    canRetry: Boolean,
+    connectionState: UiState<Long>?,
     onSendPrompt: (String) -> Unit,
+    onSendImagePrompt: (Bitmap, String) -> Unit,
+    onRetryLastPrompt: () -> Unit,
+    onCheckConnection: () -> Unit,
     onResetChat: () -> Unit,
     onSaveToNotes: (String) -> Unit,
+    onSpeak: (String) -> Unit,
     onNotify: (String) -> Unit
 ) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
     var prompt by remember { mutableStateOf("") }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val bitmap = decodeBitmapFromUri(context, uri)
+            if (bitmap != null) {
+                val question = prompt.trim()
+                prompt = ""
+                onSendImagePrompt(bitmap, question)
+            } else {
+                onNotify("Could not read that image. Try another photo.")
+            }
+        }
+    }
+
+    val speechLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+            if (!spoken.isNullOrBlank()) {
+                prompt = if (prompt.isBlank()) spoken else "$prompt $spoken"
+            }
+        }
+    }
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
         if (messages.isNotEmpty()) {
@@ -184,22 +305,95 @@ private fun AiAssistantPane(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        if (messages.isNotEmpty()) {
-            Row(
+        // Live Firebase AI Logic health bar + reset control
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                color = when (connectionState) {
+                    is UiState.Success -> MaterialTheme.colorScheme.primaryContainer
+                    is UiState.Error -> MaterialTheme.colorScheme.errorContainer
+                    else -> MaterialTheme.colorScheme.surfaceContainerLow
+                },
+                shape = RoundedCornerShape(20.dp),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.End
+                    .clickable(enabled = connectionState !is UiState.Loading) { onCheckConnection() }
+                    .testTag("ai_connection_chip")
             ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    when (connectionState) {
+                        is UiState.Loading -> CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        is UiState.Success -> Icon(
+                            Icons.Rounded.VerifiedUser,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        is UiState.Error -> Icon(
+                            Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        null -> Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = when (connectionState) {
+                            is UiState.Loading -> "Testing AI…"
+                            is UiState.Success -> "AI Live • ${connectionState.data} ms"
+                            is UiState.Error -> "AI offline • Tap to retry"
+                            null -> "Test AI connection"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (connectionState is UiState.Error) MaterialTheme.colorScheme.onErrorContainer
+                        else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            if (messages.isNotEmpty()) {
                 TextButton(
                     onClick = onResetChat,
                     enabled = !isBusy,
                     modifier = Modifier.testTag("ai_reset_chat_button")
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text("New thread")
                 }
+            }
+        }
+
+        if (connectionState is UiState.Error) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = connectionState.message,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(10.dp)
+                )
             }
         }
 
@@ -243,7 +437,7 @@ private fun AiAssistantPane(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Draft replies, rewrite in Hinglish, plan events, or organize ideas — built right into your messenger.",
+                    text = "Ask questions, analyze photos, dictate prompts by voice, listen aloud, or translate into Hinglish.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -278,13 +472,14 @@ private fun AiAssistantPane(
                     AiMessageCard(
                         bubble = bubble,
                         onCopy = {
-                            com.example.data.AndroidProtectionHelper.copyTextSecurely(
+                            AndroidProtectionHelper.copyTextSecurely(
                                 context = context,
                                 label = "Chatter AI",
                                 text = bubble.text
                             )
                             onNotify("Copied AI response")
                         },
+                        onSpeak = { onSpeak(bubble.text) },
                         onSaveToNotes = { onSaveToNotes(bubble.text) }
                     )
                 }
@@ -299,27 +494,77 @@ private fun AiAssistantPane(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
             ) {
-                Text(
-                    text = error,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(12.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = error,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (canRetry) {
+                        TextButton(
+                            onClick = onRetryLastPrompt,
+                            modifier = Modifier.testTag("ai_retry_button")
+                        ) {
+                            Text("Retry")
+                        }
+                    }
+                }
             }
         }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 8.dp, vertical = 10.dp),
             verticalAlignment = Alignment.Bottom
         ) {
+            IconButton(
+                onClick = {
+                    photoPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                enabled = !isBusy,
+                modifier = Modifier.testTag("ai_photo_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AddPhotoAlternate,
+                    contentDescription = "Analyze photo with AI",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
             OutlinedTextField(
                 value = prompt,
                 onValueChange = { if (it.length <= 2000) prompt = it },
                 placeholder = { Text(stringResource(R.string.ai_prompt_hint)) },
                 maxLines = 4,
                 shape = RoundedCornerShape(24.dp),
+                trailingIcon = {
+                    IconButton(
+                        onClick = {
+                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(
+                                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                                )
+                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Chatter AI")
+                            }
+                            runCatching { speechLauncher.launch(intent) }
+                                .onFailure { onNotify("Voice dictation unavailable on this device") }
+                        },
+                        modifier = Modifier.testTag("ai_voice_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = "Speak prompt",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                     unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -330,13 +575,13 @@ private fun AiAssistantPane(
                     .weight(1f)
                     .testTag("ai_prompt_input")
             )
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Surface(
                 shape = CircleShape,
                 color = if (prompt.isNotBlank() && !isBusy) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.surfaceContainerHighest,
                 modifier = Modifier
-                    .size(50.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .clickable(enabled = prompt.isNotBlank() && !isBusy) {
                         val outgoing = prompt
@@ -371,6 +616,7 @@ private fun AiAssistantPane(
 private fun AiMessageCard(
     bubble: AiChatBubble,
     onCopy: () -> Unit,
+    onSpeak: () -> Unit,
     onSaveToNotes: () -> Unit
 ) {
     Column(
@@ -393,6 +639,24 @@ private fun AiMessageCard(
             modifier = Modifier.widthIn(max = 320.dp)
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                if (bubble.isUser && bubble.hasImage) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Image,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Photo attached",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
                 if (!bubble.isUser) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
@@ -436,6 +700,14 @@ private fun AiMessageCard(
                             Icon(
                                 imageVector = Icons.Rounded.ContentCopy,
                                 contentDescription = "Copy response",
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = onSpeak) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = "Read aloud",
                                 modifier = Modifier.size(18.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -516,7 +788,7 @@ private fun MessageDecisionPane(
                     .height(48.dp)
                     .testTag("ai_analyze_button")
             ) {
-                Icon(Icons.Rounded.FactCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Analyze message")
             }
@@ -667,4 +939,39 @@ private fun DecisionTag(text: String) {
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
         )
     }
+}
+
+private fun decodeBitmapFromUri(context: android.content.Context, uri: Uri): Bitmap? {
+    return runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val maxSide = maxOf(info.size.width, info.size.height)
+                if (maxSide > 1280) {
+                    val sample = (maxSide / 1280).coerceAtLeast(1)
+                    decoder.setTargetSampleSize(sample)
+                }
+            }
+        } else {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return@runCatching null
+            }
+            val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+            var sampleSize = 1
+            while (maxSide / sampleSize > 1280) {
+                sampleSize *= 2
+            }
+            val decodeOptions = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+            }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOptions)
+            }
+        }
+    }.getOrNull()
 }

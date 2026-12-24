@@ -1,5 +1,7 @@
 package com.example.data
 
+import android.graphics.Bitmap
+import android.os.SystemClock
 import android.util.Log
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -70,7 +72,8 @@ data class AiChatBubble(
     val id: String,
     val isUser: Boolean,
     val text: String,
-    val isStreaming: Boolean = false
+    val isStreaming: Boolean = false,
+    val hasImage: Boolean = false
 )
 
 enum class RewriteTone(val label: String, val instruction: String) {
@@ -142,6 +145,32 @@ class ChatterAiService {
     }
     private val fallbackRewriteModel by lazy {
         buildTextModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, rewriterSystem)
+    }
+
+    // Translator & Tone Polisher
+    private val translatorSystem =
+        "You are an expert multilingual translator and message editor. Translate accurately while sounding natural for chat. " +
+            "Return ONLY the translated/polished text with no quotes, explanations, or markdown."
+
+    private val primaryTranslateModel by lazy {
+        buildTextModel(PRIMARY_MODEL, ThinkingLevel.LOW, translatorSystem)
+    }
+    private val fallbackTranslateModel by lazy {
+        buildTextModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, translatorSystem)
+    }
+
+    // Status Caption Writer
+    private val statusWriterSystem =
+        "Write one catchy, authentic short status update (max 140 characters) suitable for a colorful mood card in a messaging app. " +
+            "Return ONLY the status text with at most 2 fitting emojis and no quotes."
+
+    private val fastStatusModel by lazy {
+        buildTextModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, statusWriterSystem)
+    }
+
+    // Fast health check model
+    private val healthCheckModel by lazy {
+        buildTextModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, "Reply with the single word OK.")
     }
 
     // 1. Inbox AI Priority Triage Schema
@@ -333,6 +362,20 @@ class ChatterAiService {
         return buffer.toString()
     }
 
+    private fun extractJsonObject(raw: String): JSONObject {
+        val trimmed = raw.trim()
+        val cleaned = if (trimmed.startsWith("```")) {
+            trimmed.removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+        } else trimmed
+        val start = cleaned.indexOf('{')
+        val end = cleaned.lastIndexOf('}')
+        val slice = if (start in 0 until end) cleaned.substring(start, end + 1) else cleaned
+        return JSONObject(slice)
+    }
+
     suspend fun triageInbox(
         currentUserId: String,
         conversations: List<Conversation>
@@ -358,8 +401,8 @@ class ChatterAiService {
         }
         if (jsonText.isBlank()) throw IllegalStateException("AI returned an empty triage response.")
 
-        val root = JSONObject(jsonText)
-        val array = root.getJSONArray("items")
+        val root = extractJsonObject(jsonText)
+        val array = root.optJSONArray("items") ?: return emptyMap()
         val results = mutableMapOf<String, ChatTriageResult>()
         for (i in 0 until array.length()) {
             val item = array.getJSONObject(i)
@@ -396,7 +439,7 @@ class ChatterAiService {
         }
         if (jsonText.isBlank()) throw IllegalStateException("AI returned an empty summary.")
 
-        val json = JSONObject(jsonText)
+        val json = extractJsonObject(jsonText)
         val bulletsArr = json.optJSONArray("summaryBullets")
         val bullets = if (bulletsArr != null) {
             (0 until bulletsArr.length()).map { bulletsArr.getString(it) }
@@ -439,7 +482,7 @@ class ChatterAiService {
         }
         if (jsonText.isBlank()) throw IllegalStateException("AI returned no reply suggestions.")
 
-        val arr = JSONObject(jsonText).getJSONArray("replies")
+        val arr = extractJsonObject(jsonText).optJSONArray("replies") ?: return emptyList()
         return (0 until arr.length()).map { arr.getString(it).trim() }.filter { it.isNotBlank() }.take(3)
     }
 
@@ -459,7 +502,7 @@ class ChatterAiService {
         }
         if (jsonText.isBlank()) throw IllegalStateException("AI returned an empty check result.")
 
-        val json = JSONObject(jsonText)
+        val json = extractJsonObject(jsonText)
         return MessageDecision(
             needsReply = json.optBoolean("needsReply", false),
             urgencyScore = json.optInt("urgencyScore", 50).coerceIn(0, 100),
@@ -486,6 +529,95 @@ class ChatterAiService {
                 }
             }
             buffer.toString()
+        }
+    }
+
+    suspend fun streamImageTurn(
+        bitmap: Bitmap,
+        userPrompt: String,
+        onChunk: (accumulatedText: String) -> Unit
+    ): String {
+        val scaled = scaleBitmapForVision(bitmap, maxSidePx = 1280)
+        val safePrompt = userPrompt.ifBlank { "Describe this image clearly and highlight any useful details or text." }
+        val payload = content {
+            image(scaled)
+            text(safePrompt)
+        }
+        return runWithFallback(primaryAssistantModel, fallbackAssistantModel) { model ->
+            val buffer = StringBuilder()
+            model.generateContentStream(payload).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    onChunk(buffer.toString())
+                }
+            }
+            buffer.toString()
+        }
+    }
+
+    suspend fun translateText(
+        text: String,
+        targetLanguage: String,
+        tone: RewriteTone?
+    ): String {
+        val toneHint = tone?.let { "\nTone: ${it.instruction}" } ?: ""
+        val prompt = "Target language: $targetLanguage$toneHint\nText:\n$text"
+        val result = runWithFallback(primaryTranslateModel, fallbackTranslateModel) { model ->
+            streamText(model, prompt)
+        }.trim()
+        if (result.isBlank()) throw IllegalStateException("AI returned an empty translation.")
+        return result
+    }
+
+    suspend fun generateStatusCaption(topic: String, mood: String): String {
+        val cleanTopic = topic.ifBlank { "my day" }
+        val prompt = "Mood: $mood\nTopic: $cleanTopic\nWrite one short, natural status update."
+        val result = withTimeout(PRIMARY_TIMEOUT_MS) {
+            streamText(fastStatusModel, prompt)
+        }.trim().trim('"')
+        if (result.isBlank()) throw IllegalStateException("AI returned an empty status caption.")
+        return result.take(260)
+    }
+
+    suspend fun pingConnection(): Long {
+        val startedAt = SystemClock.elapsedRealtime()
+        val reply = withTimeout(PRIMARY_TIMEOUT_MS) {
+            streamText(healthCheckModel, "Ping")
+        }
+        if (reply.isBlank()) {
+            throw IllegalStateException("Connected, but model returned an empty reply.")
+        }
+        return (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
+    }
+
+    private fun scaleBitmapForVision(source: Bitmap, maxSidePx: Int): Bitmap {
+        val largest = maxOf(source.width, source.height)
+        if (largest <= maxSidePx || largest <= 0) return source
+        val ratio = maxSidePx.toFloat() / largest.toFloat()
+        val targetW = (source.width * ratio).toInt().coerceAtLeast(1)
+        val targetH = (source.height * ratio).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(source, targetW, targetH, true)
+    }
+
+    companion object {
+        fun formatAiError(error: Exception, fallbackMessage: String): String {
+            val raw = error.localizedMessage ?: error.message.orEmpty()
+            val lower = raw.lowercase()
+            return when {
+                "app check" in lower || "403" in lower || "permission_denied" in lower -> {
+                    val provider = AppCheckState.activeProviderName
+                    val detail = raw.replace('\n', ' ').trim().take(120)
+                    val suffix = if (detail.isNotBlank()) " Detail: $detail" else ""
+                    "Chatter AI was blocked by Firebase App Check (403) using $provider.$suffix"
+                }
+                "429" in lower || "quota" in lower || "rate limit" in lower ->
+                    "AI quota reached for now. Wait a few seconds and tap Retry."
+                "network" in lower || "unable to resolve host" in lower || "offline" in lower ->
+                    "No internet connection. Reconnect and tap Retry."
+                raw.isNotBlank() -> raw
+                else -> fallbackMessage
+            }
         }
     }
 }

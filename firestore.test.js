@@ -298,3 +298,61 @@ test("Statuses and user call logs obey security invariants", async () => {
   await assertSucceeds(alice.collection("users").doc(ALICE_UID).collection("calls").get());
   await assertFails(bob.collection("users").doc(ALICE_UID).collection("calls").get());
 });
+
+test("Saved contacts, phoneIndex lookup, and callRooms enforce zero-trust rules", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carol = testEnv.authenticatedContext(CAROL_UID).firestore();
+  const ts = past(5000);
+
+  // Saved contacts are strictly owner-only
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("savedContacts").doc("num_919876543210").set({
+      name: "Bob Mobile",
+      phoneDisplay: "+91 98765 43210",
+      phoneNormalized: "919876543210",
+      linkedUserId: BOB_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(alice.collection("users").doc(ALICE_UID).collection("savedContacts").get());
+  await assertFails(bob.collection("users").doc(ALICE_UID).collection("savedContacts").get());
+
+  // Phone index allows exact get, denies list scraping
+  await assertSucceeds(
+    bob.collection("phoneIndex").doc("919876543210").set({
+      userId: BOB_UID,
+      displayName: "Bob",
+      about: "On Chatter",
+      online: true,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(alice.collection("phoneIndex").doc("919876543210").get());
+  await assertFails(alice.collection("phoneIndex").get());
+  await assertFails(carol.collection("phoneIndex").doc("919876543210").delete());
+
+  // Call rooms enforce member-only signaling
+  await assertSucceeds(
+    alice.collection("callRooms").doc("room_001").set({
+      callerId: ALICE_UID,
+      callerName: "Alice",
+      calleeId: BOB_UID,
+      calleeName: "Bob",
+      memberUids: [ALICE_UID, BOB_UID],
+      callType: "video",
+      status: "ringing",
+      callerMuted: false,
+      calleeMuted: false,
+      callerVideoOn: true,
+      calleeVideoOn: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(bob.collection("callRooms").doc("room_001").update({ status: "active", updatedAt: past(1000) }));
+  await assertFails(carol.collection("callRooms").doc("room_001").get());
+  await assertFails(carol.collection("callRooms").doc("room_001").update({ status: "ended", updatedAt: past(1000) }));
+});
+

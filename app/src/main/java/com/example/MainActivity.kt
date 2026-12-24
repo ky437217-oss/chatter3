@@ -1,9 +1,14 @@
 package com.example
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,8 +30,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.DonutLarge
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -39,6 +44,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Badge
@@ -86,7 +92,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.AndroidProtectionHelper
+import com.example.data.AppNotificationItem
+import com.example.data.AppNotificationKind
 import com.example.data.AppRoute
+import com.example.data.ChatterContactsCallsRepo
+import com.example.data.ChatterNotificationManager
 import com.example.data.ChatterRepository
 import com.example.data.DirectoryEntry
 import com.example.data.MainTab
@@ -94,19 +104,24 @@ import com.example.data.UiState
 import com.example.data.configureAppCheck
 import com.example.data.performSignOut
 import com.example.ui.components.AvatarCircle
+import com.example.ui.screens.ActiveCallScreen
 import com.example.ui.screens.AiStudioScreen
+import com.example.ui.screens.AppLockScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CallsScreen
 import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatInfoScreen
 import com.example.ui.screens.ChatsScreen
 import com.example.ui.screens.ContactsScreen
+import com.example.ui.screens.IncomingCallBanner
 import com.example.ui.screens.NewGroupDialog
+import com.example.ui.screens.NotificationsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StarredMessagesScreen
 import com.example.ui.screens.UpdatesScreen
 import com.example.ui.theme.ChatterTheme
 import com.example.ui.viewmodel.ChatterAiViewModel
+import com.example.ui.viewmodel.ChatterContactsCallsViewModel
 import com.example.ui.viewmodel.ChatterViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -115,25 +130,132 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
+    private var appLockEnabledState by mutableStateOf(false)
+    private var isAppLocked by mutableStateOf(false)
+    private var lockError by mutableStateOf<String?>(null)
+    private var isLaunchingUnlock = false
+
+    private var pendingConversationId by mutableStateOf<String?>(null)
+    private var pendingCallRoomId by mutableStateOf<String?>(null)
+    private var pendingTab by mutableStateOf<MainTab?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Configure Firebase App Check with launch intent before any UI or Firebase calls.
         configureAppCheck(this, intent)
+        ChatterNotificationManager.createChannels(this)
         AndroidProtectionHelper.applyWindowProtections(this)
+        appLockEnabledState = AndroidProtectionHelper.isAppLockEnabled(this)
+        isAppLocked = appLockEnabledState
+        consumeNotificationIntent(intent)
         enableEdgeToEdge()
         setContent {
-            AppRoot()
+            val unlockLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult()
+            ) { result ->
+                isLaunchingUnlock = false
+                if (result.resultCode == RESULT_OK) {
+                    isAppLocked = false
+                    lockError = null
+                } else {
+                    lockError = "Unlock cancelled. Please try again."
+                }
+            }
+
+            AppRoot(
+                appLockEnabled = appLockEnabledState,
+                isAppLocked = isAppLocked,
+                lockError = lockError,
+                pendingConversationId = pendingConversationId,
+                pendingCallRoomId = pendingCallRoomId,
+                pendingTab = pendingTab,
+                onConsumeDeepLink = {
+                    pendingConversationId = null
+                    pendingCallRoomId = null
+                    pendingTab = null
+                },
+                onRequestUnlock = {
+                    val intent = AndroidProtectionHelper.createUnlockIntent(
+                        context = this,
+                        title = "Unlock Chatter",
+                        description = "Verify your identity to open your chats"
+                    )
+                    if (intent == null) {
+                        isAppLocked = false
+                        lockError = null
+                    } else {
+                        isLaunchingUnlock = true
+                        lockError = null
+                        runCatching { unlockLauncher.launch(intent) }
+                            .onFailure {
+                                isLaunchingUnlock = false
+                                lockError = "Could not open device unlock prompt. Please try again."
+                            }
+                    }
+                },
+                onToggleAppLock = { next ->
+                    AndroidProtectionHelper.setAppLockEnabled(this, next)
+                    appLockEnabledState = next
+                    if (!next) {
+                        isAppLocked = false
+                        lockError = null
+                    }
+                },
+                onLockNow = {
+                    if (AndroidProtectionHelper.isAppLockEnabled(this)) {
+                        isAppLocked = true
+                        lockError = null
+                    }
+                }
+            )
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeNotificationIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
         AndroidProtectionHelper.applyTapjackingProtection(this)
     }
+
+    override fun onStop() {
+        super.onStop()
+        if (AndroidProtectionHelper.isAppLockEnabled(this) && !isLaunchingUnlock) {
+            isAppLocked = true
+        }
+    }
+
+    private fun consumeNotificationIntent(intent: Intent?) {
+        if (intent == null) return
+        intent.getStringExtra(ChatterNotificationManager.EXTRA_OPEN_CONVERSATION_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { pendingConversationId = it }
+        intent.getStringExtra(ChatterNotificationManager.EXTRA_OPEN_CALL_ROOM_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { pendingCallRoomId = it }
+        intent.getStringExtra(ChatterNotificationManager.EXTRA_OPEN_TAB)
+            ?.let { name -> runCatching { MainTab.valueOf(name) }.getOrNull() }
+            ?.let { pendingTab = it }
+    }
 }
 
 @Composable
-private fun AppRoot() {
+private fun AppRoot(
+    appLockEnabled: Boolean = false,
+    isAppLocked: Boolean = false,
+    lockError: String? = null,
+    pendingConversationId: String? = null,
+    pendingCallRoomId: String? = null,
+    pendingTab: MainTab? = null,
+    onConsumeDeepLink: () -> Unit = {},
+    onRequestUnlock: () -> Unit = {},
+    onToggleAppLock: (Boolean) -> Unit = {},
+    onLockNow: () -> Unit = {}
+) {
     val context = LocalContext.current
     val authInitResult = remember(context) {
         runCatching {
@@ -172,7 +294,19 @@ private fun AppRoot() {
         }
     } else {
         key(user.uid) {
-            AuthenticatedChatterApp(user = user)
+            AuthenticatedChatterApp(
+                user = user,
+                appLockEnabled = appLockEnabled,
+                isAppLocked = isAppLocked,
+                lockError = lockError,
+                pendingConversationId = pendingConversationId,
+                pendingCallRoomId = pendingCallRoomId,
+                pendingTab = pendingTab,
+                onConsumeDeepLink = onConsumeDeepLink,
+                onRequestUnlock = onRequestUnlock,
+                onToggleAppLock = onToggleAppLock,
+                onLockNow = onLockNow
+            )
         }
     }
 }
@@ -209,7 +343,19 @@ private fun StartupErrorScreen(message: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AuthenticatedChatterApp(user: FirebaseUser) {
+private fun AuthenticatedChatterApp(
+    user: FirebaseUser,
+    appLockEnabled: Boolean,
+    isAppLocked: Boolean,
+    lockError: String?,
+    pendingConversationId: String?,
+    pendingCallRoomId: String?,
+    pendingTab: MainTab?,
+    onConsumeDeepLink: () -> Unit,
+    onRequestUnlock: () -> Unit,
+    onToggleAppLock: (Boolean) -> Unit,
+    onLockNow: () -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) {
@@ -250,6 +396,25 @@ private fun AuthenticatedChatterApp(user: FirebaseUser) {
 
     val aiViewModel: ChatterAiViewModel = viewModel(key = "ai_${user.uid}")
 
+    val contactsCallsViewModel: ChatterContactsCallsViewModel = viewModel(
+        key = "cc_${user.uid}",
+        factory = viewModelFactory {
+            initializer {
+                ChatterContactsCallsViewModel(
+                    repo = ChatterContactsCallsRepo(firestoreDb),
+                    currentUserId = user.uid
+                )
+            }
+        }
+    )
+
+    val savedContactsState by contactsCallsViewModel.savedContactsState.collectAsStateWithLifecycle()
+    val savedContactsList = (savedContactsState as? UiState.Success)?.data.orEmpty()
+    val incomingCalls by contactsCallsViewModel.incomingCalls.collectAsStateWithLifecycle()
+    val activeCallRoom by contactsCallsViewModel.activeCallRoom.collectAsStateWithLifecycle()
+    val lookupResult by contactsCallsViewModel.lookupResult.collectAsStateWithLifecycle()
+    val isLookingUp by contactsCallsViewModel.isLookingUp.collectAsStateWithLifecycle()
+
     val darkOverride by viewModel.darkThemeOverride.collectAsStateWithLifecycle()
     val showChatWallpaper by viewModel.showChatWallpaper.collectAsStateWithLifecycle()
     val starredMessagesState by viewModel.starredMessagesState.collectAsStateWithLifecycle()
@@ -266,8 +431,16 @@ private fun AuthenticatedChatterApp(user: FirebaseUser) {
     val assistantMessages by aiViewModel.assistantMessages.collectAsStateWithLifecycle()
     val isAssistantBusy by aiViewModel.isAssistantBusy.collectAsStateWithLifecycle()
     val assistantError by aiViewModel.assistantError.collectAsStateWithLifecycle()
+    val canRetryAssistant by aiViewModel.canRetryAssistant.collectAsStateWithLifecycle()
+    val translationState by aiViewModel.translationState.collectAsStateWithLifecycle()
+    val aiConnectionState by aiViewModel.aiConnectionState.collectAsStateWithLifecycle()
+    val isGeneratingStatus by aiViewModel.isGeneratingStatus.collectAsStateWithLifecycle()
     val systemDark = isSystemInDarkTheme()
     val isDark = darkOverride ?: systemDark
+
+    LaunchedEffect(user.uid) {
+        aiViewModel.attachPersistence(context, user.uid)
+    }
 
     ChatterTheme(darkTheme = isDark) {
         val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
@@ -288,9 +461,93 @@ private fun AuthenticatedChatterApp(user: FirebaseUser) {
         var showMenu by remember { mutableStateOf(false) }
         var showNewGroupDialog by remember { mutableStateOf(false) }
 
+        var notificationPrefs by remember(context) {
+            mutableStateOf(ChatterNotificationManager.loadPreferences(context))
+        }
+        var notificationPermissionGranted by remember(context) {
+            mutableStateOf(ChatterNotificationManager.hasSystemPermission(context))
+        }
+        var notificationFeed by remember { mutableStateOf<List<AppNotificationItem>>(emptyList()) }
+        val unreadNotificationsCount = remember(notificationFeed) {
+            notificationFeed.count { !it.read }
+        }
+
+        val notificationPermLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            notificationPermissionGranted = granted
+            viewModel.notifyMessage(
+                if (granted) "Notifications enabled"
+                else "Notifications permission denied"
+            )
+        }
+
+        val requestNotificationPermission: () -> Unit = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                notificationPermissionGranted = ChatterNotificationManager.hasSystemPermission(context)
+                if (!notificationPermissionGranted) {
+                    viewModel.notifyMessage("Enable notifications in Android App Settings.")
+                }
+            }
+        }
+
+        val sendTestNotification: () -> Unit = {
+            if (!ChatterNotificationManager.hasSystemPermission(context)) {
+                requestNotificationPermission()
+            } else {
+                val sent = ChatterNotificationManager.showTestNotification(context)
+                if (sent) {
+                    notificationFeed = (listOf(
+                        AppNotificationItem(
+                            id = "test_${System.currentTimeMillis()}",
+                            kind = AppNotificationKind.SYSTEM,
+                            title = "Chatter notifications are live",
+                            body = "Messages, calls, and AI updates will alert you here.",
+                            timestampMs = System.currentTimeMillis(),
+                            read = false
+                        )
+                    ) + notificationFeed).take(50)
+                    viewModel.notifyMessage("Test notification sent")
+                } else {
+                    viewModel.notifyMessage("Could not post notification on this device")
+                }
+            }
+        }
+
+        val recordAndNotifyAi: (String, String) -> Unit = { title, body ->
+            notificationFeed = (listOf(
+                AppNotificationItem(
+                    id = "ai_${System.currentTimeMillis()}",
+                    kind = AppNotificationKind.AI,
+                    title = title,
+                    body = body,
+                    timestampMs = System.currentTimeMillis(),
+                    read = currentTab == MainTab.AI
+                )
+            ) + notificationFeed).take(50)
+            if (currentTab != MainTab.AI || isAppLocked) {
+                ChatterNotificationManager.showAiNotification(context, title, body)
+            }
+        }
+
         LaunchedEffect(Unit) {
             viewModel.snackbarMessage.collect { msg ->
                 snackbarHostState.showSnackbar(msg)
+            }
+        }
+
+        LaunchedEffect(pendingConversationId, pendingCallRoomId, pendingTab) {
+            if (!pendingCallRoomId.isNullOrBlank()) {
+                viewModel.navigateTo(AppRoute.ActiveCall(pendingCallRoomId))
+                onConsumeDeepLink()
+            } else if (!pendingConversationId.isNullOrBlank()) {
+                viewModel.navigateTo(AppRoute.ChatDetail(pendingConversationId))
+                onConsumeDeepLink()
+            } else if (pendingTab != null) {
+                viewModel.selectTab(pendingTab)
+                onConsumeDeepLink()
             }
         }
 
@@ -300,6 +557,157 @@ private fun AuthenticatedChatterApp(user: FirebaseUser) {
             conversationsList.sumOf { it.unreadCountFor(user.uid) }
         }
         val myProfile = (myProfileState as? UiState.Success)?.data
+
+        // Clear tray notification when opening a conversation directly
+        LaunchedEffect(currentRoute) {
+            if (currentRoute is AppRoute.ChatDetail) {
+                ChatterNotificationManager.cancelConversationNotification(
+                    context,
+                    (currentRoute as AppRoute.ChatDetail).conversationId
+                )
+            }
+        }
+
+        // Watch incoming conversation updates for real local system notifications (skip initial load)
+        val convBaselineSet = remember { mutableStateOf(false) }
+        val lastConvTimestamps = remember { mutableMapOf<String, Long>() }
+        LaunchedEffect(conversationsList, currentRoute, isAppLocked) {
+            if (conversationsState !is UiState.Success) return@LaunchedEffect
+            if (!convBaselineSet.value) {
+                conversationsList.forEach { conv ->
+                    val ts = conv.lastMessageAt?.toDate()?.time ?: 0L
+                    lastConvTimestamps[conv.id] = ts
+                }
+                convBaselineSet.value = true
+                return@LaunchedEffect
+            }
+            conversationsList.forEach { conv ->
+                val ts = conv.lastMessageAt?.toDate()?.time ?: 0L
+                val prev = lastConvTimestamps[conv.id] ?: 0L
+                if (ts > prev) {
+                    lastConvTimestamps[conv.id] = ts
+                    val isIncoming = conv.lastMessageSenderId.isNotBlank() &&
+                        conv.lastMessageSenderId != user.uid &&
+                        conv.unreadCountFor(user.uid) > 0 &&
+                        !conv.isMutedByUser(user.uid)
+                    if (isIncoming) {
+                        val viewingThisChat = (currentRoute as? AppRoute.ChatDetail)?.conversationId == conv.id
+                        val title = conv.displayTitle(user.uid)
+                        val sender = conv.lastMessageSenderName.ifBlank { title }
+                        val body = conv.lastMessageText.ifBlank { "Sent a message" }
+                        notificationFeed = (listOf(
+                            AppNotificationItem(
+                                id = "msg_${conv.id}_$ts",
+                                kind = AppNotificationKind.MESSAGE,
+                                title = title,
+                                body = body,
+                                timestampMs = ts,
+                                read = viewingThisChat && !isAppLocked,
+                                conversationId = conv.id
+                            )
+                        ) + notificationFeed).take(50)
+                        if (!viewingThisChat || isAppLocked) {
+                            ChatterNotificationManager.showMessageNotification(
+                                context = context,
+                                conversationId = conv.id,
+                                title = title,
+                                senderName = sender,
+                                messageText = body,
+                                unreadCount = conv.unreadCountFor(user.uid),
+                                isAppLocked = isAppLocked
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Watch incoming calls for real heads-up call notifications
+        val notifiedCallIds = remember { mutableSetOf<String>() }
+        LaunchedEffect(incomingCalls, isAppLocked) {
+            val activeIds = incomingCalls.map { it.id }.toSet()
+            notifiedCallIds.filter { it !in activeIds }.forEach { endedId ->
+                ChatterNotificationManager.cancelCallNotification(context, endedId)
+                notifiedCallIds.remove(endedId)
+            }
+            incomingCalls.forEach { room ->
+                if (room.id !in notifiedCallIds) {
+                    notifiedCallIds.add(room.id)
+                    val label = if (room.callType == "video") "Incoming video call" else "Incoming voice call"
+                    notificationFeed = (listOf(
+                        AppNotificationItem(
+                            id = "call_${room.id}",
+                            kind = AppNotificationKind.CALL,
+                            title = room.callerName.ifBlank { "Incoming call" },
+                            body = label,
+                            timestampMs = System.currentTimeMillis(),
+                            read = false,
+                            callRoomId = room.id
+                        )
+                    ) + notificationFeed).take(50)
+                    ChatterNotificationManager.showIncomingCallNotification(
+                        context = context,
+                        roomId = room.id,
+                        callerName = room.callerName,
+                        callType = room.callType,
+                        isAppLocked = isAppLocked
+                    )
+                }
+            }
+        }
+
+        // Watch incoming Pulse status updates (skip initial load)
+        val statusesList = (statusesState as? UiState.Success)?.data ?: emptyList()
+        val statusBaselineSet = remember { mutableStateOf(false) }
+        val seenStatusIds = remember { mutableSetOf<String>() }
+        LaunchedEffect(statusesList, isAppLocked) {
+            if (statusesState !is UiState.Success) return@LaunchedEffect
+            if (!statusBaselineSet.value) {
+                seenStatusIds.addAll(statusesList.map { it.id })
+                statusBaselineSet.value = true
+                return@LaunchedEffect
+            }
+            statusesList.forEach { st ->
+                if (st.id !in seenStatusIds) {
+                    seenStatusIds.add(st.id)
+                    if (st.userId != user.uid) {
+                        notificationFeed = (listOf(
+                            AppNotificationItem(
+                                id = "status_${st.id}",
+                                kind = AppNotificationKind.STATUS,
+                                title = st.userName.ifBlank { "New Pulse" },
+                                body = st.text.ifBlank { "Shared a new Pulse update" },
+                                timestampMs = st.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+                                read = false
+                            )
+                        ) + notificationFeed).take(50)
+                        ChatterNotificationManager.showStatusNotification(
+                            context = context,
+                            statusId = st.id,
+                            authorName = st.userName,
+                            previewText = st.text,
+                            isAppLocked = isAppLocked
+                        )
+                    }
+                }
+            }
+        }
+
+        val launchCall: (conversationId: String?, peerId: String, peerName: String, peerPhoto: String?, callType: String) -> Unit = { convId, peerId, peerName, peerPhoto, callType ->
+            contactsCallsViewModel.startCall(
+                conversationId = convId,
+                callerName = viewModel.currentDisplayName(),
+                callerPhotoUrl = viewModel.currentPhotoUrl(),
+                calleeId = peerId,
+                calleeName = peerName,
+                calleePhotoUrl = peerPhoto,
+                callType = callType,
+                onRoomCreated = { roomId ->
+                    viewModel.navigateTo(AppRoute.ActiveCall(roomId))
+                },
+                onError = viewModel::notifyMessage
+            )
+        }
 
         val handleSignOut: () -> Unit = {
             viewModel.goOfflineBeforeSignOut()
@@ -314,6 +722,20 @@ private fun AuthenticatedChatterApp(user: FirebaseUser) {
             }
         }
 
+        if (isAppLocked) {
+            val deviceLockConfigured = remember(context) {
+                AndroidProtectionHelper.isDeviceLockConfigured(context)
+            }
+            AppLockScreen(
+                deviceLockConfigured = deviceLockConfigured,
+                errorMessage = lockError,
+                onUnlockClick = onRequestUnlock,
+                onSignOutClick = handleSignOut
+            )
+            return@ChatterTheme
+        }
+
+        Box(modifier = Modifier.fillMaxSize()) {
         when (val route = currentRoute) {
             is AppRoute.ChatDetail -> {
                 val conv = conversationsList.firstOrNull { it.id == route.conversationId }
@@ -341,14 +763,12 @@ private fun AuthenticatedChatterApp(user: FirebaseUser) {
                             val peerPhoto = conv.otherMemberUid(user.uid)?.let { id ->
                                 directoryList.firstOrNull { it.userId == id }?.photoUrl
                             }
-                            viewModel.logCall(
-                                peerId = peerUid,
-                                peerName = conv.displayTitle(user.uid),
-                                peerPhotoUrl = peerPhoto,
-                                conversationId = conv.id,
-                                callType = callType,
-                                direction = "outgoing",
-                                durationSec = 0L
+                            launchCall(
+                                conv.id,
+                                peerUid,
+                                conv.displayTitle(user.uid),
+                                peerPhoto,
+                                callType
                             )
                         },
                         onNotify = viewModel::notifyMessage,
@@ -427,12 +847,46 @@ private fun AuthenticatedChatterApp(user: FirebaseUser) {
                 )
             }
 
+            is AppRoute.Notifications -> {
+                NotificationsScreen(
+                    items = notificationFeed,
+                    systemPermissionGranted = notificationPermissionGranted,
+                    onRequestPermission = requestNotificationPermission,
+                    onItemClick = { clicked ->
+                        notificationFeed = notificationFeed.map {
+                            if (it.id == clicked.id) it.copy(read = true) else it
+                        }
+                        when {
+                            !clicked.callRoomId.isNullOrBlank() ->
+                                viewModel.navigateTo(AppRoute.ActiveCall(clicked.callRoomId))
+                            !clicked.conversationId.isNullOrBlank() ->
+                                viewModel.navigateTo(AppRoute.ChatDetail(clicked.conversationId))
+                            clicked.kind == AppNotificationKind.AI -> {
+                                viewModel.selectTab(MainTab.AI)
+                                viewModel.navigateBack()
+                            }
+                            clicked.kind == AppNotificationKind.STATUS -> {
+                                viewModel.selectTab(MainTab.UPDATES)
+                                viewModel.navigateBack()
+                            }
+                        }
+                    },
+                    onMarkAllRead = {
+                        notificationFeed = notificationFeed.map { it.copy(read = true) }
+                    },
+                    onClearAll = { notificationFeed = emptyList() },
+                    onOpenSettings = { viewModel.navigateTo(AppRoute.Settings) },
+                    onSendTestNotification = sendTestNotification,
+                    onBack = { viewModel.navigateBack() }
+                )
+            }
+
             is AppRoute.Settings -> {
                 val hostActivity = context as? ComponentActivity
                 var screenPrivacyEnabled by remember(context) {
                     mutableStateOf(AndroidProtectionHelper.isScreenPrivacyEnabled(context))
                 }
-                val securitySnapshot = remember(context, screenPrivacyEnabled) {
+                val securitySnapshot = remember(context, screenPrivacyEnabled, appLockEnabled) {
                     AndroidProtectionHelper.inspectDeviceSecurity(context)
                 }
                 SettingsScreen(
@@ -443,6 +897,9 @@ private fun AuthenticatedChatterApp(user: FirebaseUser) {
                     isDarkTheme = isDark,
                     showChatWallpaper = showChatWallpaper,
                     screenPrivacyEnabled = screenPrivacyEnabled,
+                    appLockEnabled = appLockEnabled,
+                    notificationPrefs = notificationPrefs,
+                    notificationPermissionGranted = notificationPermissionGranted,
                     securitySnapshot = securitySnapshot,
                     onToggleDarkTheme = { viewModel.toggleDarkTheme(isDark) },
                     onToggleChatWallpaper = viewModel::toggleChatWallpaper,
@@ -456,12 +913,80 @@ private fun AuthenticatedChatterApp(user: FirebaseUser) {
                             )
                         }
                     },
+                    onToggleAppLock = { next ->
+                        onToggleAppLock(next)
+                        val msg = when {
+                            next && !AndroidProtectionHelper.isDeviceLockConfigured(context) ->
+                                "App lock enabled. Set a phone PIN or fingerprint in Android Settings for full protection."
+                            next -> "App lock enabled"
+                            else -> "App lock disabled"
+                        }
+                        viewModel.notifyMessage(msg)
+                    },
+                    onLockNow = onLockNow,
+                    onUpdateNotificationPrefs = { updated ->
+                        notificationPrefs = updated
+                        ChatterNotificationManager.savePreferences(context, updated)
+                    },
+                    onRequestNotificationPermission = requestNotificationPermission,
+                    onSendTestNotification = sendTestNotification,
                     onOpenStarredMessages = { viewModel.navigateTo(AppRoute.StarredMessages) },
                     onSaveProfile = { name, about, phone, online ->
-                        viewModel.updateProfile(name, about, phone, online)
+                        viewModel.updateProfile(name, about, phone, online) {
+                            contactsCallsViewModel.publishPhoneIndex(
+                                displayName = name,
+                                photoUrl = viewModel.currentPhotoUrl(),
+                                about = about,
+                                online = online,
+                                phone = phone
+                            )
+                        }
                     },
                     onSignOut = handleSignOut,
                     onBack = { viewModel.navigateBack() }
+                )
+            }
+
+            is AppRoute.ActiveCall -> {
+                LaunchedEffect(route.callRoomId) {
+                    contactsCallsViewModel.setActiveCallRoomId(route.callRoomId)
+                }
+                ActiveCallScreen(
+                    room = activeCallRoom,
+                    currentUserId = user.uid,
+                    onAccept = { room ->
+                        contactsCallsViewModel.acceptCall(
+                            room = room,
+                            onAccepted = {},
+                            onError = viewModel::notifyMessage
+                        )
+                    },
+                    onDecline = { room ->
+                        contactsCallsViewModel.declineCall(room)
+                        viewModel.navigateBack()
+                    },
+                    onUpdateMedia = { room, muted, videoOn ->
+                        contactsCallsViewModel.updateMediaState(room, muted, videoOn)
+                    },
+                    onEndCall = { room, durationSec ->
+                        if (room != null) {
+                            viewModel.logCall(
+                                peerId = room.peerIdFor(user.uid),
+                                peerName = room.peerNameFor(user.uid),
+                                peerPhotoUrl = room.peerPhotoFor(user.uid),
+                                conversationId = room.conversationId,
+                                callType = room.callType,
+                                direction = if (room.callerId == user.uid) "outgoing" else "incoming",
+                                durationSec = durationSec
+                            )
+                            contactsCallsViewModel.endCall(room) {
+                                viewModel.navigateBack()
+                            }
+                        } else {
+                            contactsCallsViewModel.setActiveCallRoomId(null)
+                            viewModel.navigateBack()
+                        }
+                    }
                 )
             }
 
@@ -496,6 +1021,20 @@ private fun AuthenticatedChatterApp(user: FirebaseUser) {
                                     containerColor = MaterialTheme.colorScheme.surface
                                 ),
                                 actions = {
+                                    IconButton(
+                                        onClick = { viewModel.navigateTo(AppRoute.Notifications) },
+                                        modifier = Modifier.testTag("top_notifications_button")
+                                    ) {
+                                        BadgedBox(
+                                            badge = {
+                                                if (unreadNotificationsCount > 0) {
+                                                    Badge { Text(unreadNotificationsCount.coerceAtMost(9).toString()) }
+                                                }
+                                            }
+                                        ) {
+                                            Icon(Icons.Rounded.Notifications, contentDescription = "Notifications")
+                                        }
+                                    }
                                     IconButton(
                                         onClick = { viewModel.navigateTo(AppRoute.Settings) },
                                         modifier = Modifier.testTag("top_profile_avatar_button")
@@ -648,9 +1187,21 @@ private fun AuthenticatedChatterApp(user: FirebaseUser) {
                                         messages = assistantMessages,
                                         isBusy = isAssistantBusy,
                                         assistantError = assistantError,
+                                        canRetry = canRetryAssistant,
+                                        connectionState = aiConnectionState,
+                                        translationState = translationState,
                                         decisionState = decisionState,
-                                        onSendPrompt = aiViewModel::sendAssistantPrompt,
+                                        onSendPrompt = { prompt ->
+                                            aiViewModel.sendAssistantPrompt(prompt, recordAndNotifyAi)
+                                        },
+                                        onSendImagePrompt = { bitmap, prompt ->
+                                            aiViewModel.sendAssistantImagePrompt(bitmap, prompt, recordAndNotifyAi)
+                                        },
+                                        onRetryLastPrompt = aiViewModel::retryLastAssistantPrompt,
+                                        onCheckConnection = aiViewModel::checkAiConnection,
                                         onResetChat = aiViewModel::resetAssistantChat,
+                                        onTranslate = aiViewModel::runTranslation,
+                                        onClearTranslation = aiViewModel::clearTranslation,
                                         onAnalyzeMessage = aiViewModel::analyzeMessage,
                                         onClearDecision = aiViewModel::clearDecision,
                                         onSaveToNotes = { noteText ->
@@ -680,6 +1231,15 @@ private fun AuthenticatedChatterApp(user: FirebaseUser) {
                                             val peer = directoryList.firstOrNull { it.userId == authorId }
                                                 ?: DirectoryEntry(userId = authorId, displayName = authorName)
                                             viewModel.openDirectChat(peer)
+                                        },
+                                        isGeneratingCaption = isGeneratingStatus,
+                                        onGenerateCaption = { topic, mood, onResult ->
+                                            aiViewModel.generatePulseCaption(
+                                                topic = topic,
+                                                mood = mood,
+                                                onResult = onResult,
+                                                onError = viewModel::notifyMessage
+                                            )
                                         }
                                     )
 
@@ -687,6 +1247,10 @@ private fun AuthenticatedChatterApp(user: FirebaseUser) {
                                         currentUserId = user.uid,
                                         callsState = callLogsState,
                                         directory = directoryList,
+                                        savedContacts = savedContactsList,
+                                        onStartCall = { peerId, peerName, photoUrl, callType ->
+                                            launchCall(null, peerId, peerName, photoUrl, callType)
+                                        },
                                         onLogCall = { peerId, peerName, photoUrl, type, dir, sec ->
                                             viewModel.logCall(
                                                 peerId = peerId,
@@ -700,17 +1264,49 @@ private fun AuthenticatedChatterApp(user: FirebaseUser) {
                                         onDeleteCall = viewModel::deleteCallLog,
                                         onOpenCallConversation = { convId ->
                                             viewModel.navigateTo(AppRoute.ChatDetail(convId))
-                                        }
+                                        },
+                                        onNotify = viewModel::notifyMessage
                                     )
 
                                     MainTab.CONTACTS -> ContactsScreen(
                                         currentUserId = user.uid,
                                         directoryState = directoryState,
+                                        savedContactsState = savedContactsState,
+                                        lookupResult = lookupResult,
+                                        isLookingUp = isLookingUp,
                                         searchQuery = contactSearchQuery,
                                         onSearchChange = viewModel::updateContactSearchQuery,
                                         onSelectContact = viewModel::openDirectChat,
                                         onOpenSelfChat = viewModel::openSelfChat,
-                                        onCreateGroupClick = { showNewGroupDialog = true }
+                                        onCreateGroupClick = { showNewGroupDialog = true },
+                                        onLookupPhone = { phone ->
+                                            contactsCallsViewModel.lookupPhone(phone, viewModel::notifyMessage)
+                                        },
+                                        onClearLookup = contactsCallsViewModel::clearLookup,
+                                        onAddContactByNumber = { name, phone, note, onDone ->
+                                            contactsCallsViewModel.addContactByNumber(
+                                                name = name,
+                                                rawPhone = phone,
+                                                note = note,
+                                                onSuccess = { saved ->
+                                                    val msg = if (!saved.linkedUserId.isNullOrBlank()) {
+                                                        "Saved ${saved.name} • Found on Chatter!"
+                                                    } else {
+                                                        "Saved ${saved.name} to your contacts"
+                                                    }
+                                                    viewModel.notifyMessage(msg)
+                                                    onDone()
+                                                },
+                                                onError = viewModel::notifyMessage
+                                            )
+                                        },
+                                        onDeleteSavedContact = { contactId ->
+                                            contactsCallsViewModel.deleteSavedContact(contactId, viewModel::notifyMessage)
+                                        },
+                                        onStartCall = { peerId, peerName, photoUrl, callType ->
+                                            launchCall(null, peerId, peerName, photoUrl, callType)
+                                        },
+                                        onNotify = viewModel::notifyMessage
                                     )
                                 }
                             }
@@ -719,6 +1315,25 @@ private fun AuthenticatedChatterApp(user: FirebaseUser) {
                 }
             }
         }
+
+        val ringingRoom = incomingCalls.firstOrNull()
+        if (ringingRoom != null && currentRoute !is AppRoute.ActiveCall) {
+            IncomingCallBanner(
+                room = ringingRoom,
+                onAccept = {
+                    contactsCallsViewModel.acceptCall(
+                        room = ringingRoom,
+                        onAccepted = { viewModel.navigateTo(AppRoute.ActiveCall(ringingRoom.id)) },
+                        onError = viewModel::notifyMessage
+                    )
+                },
+                onDecline = { contactsCallsViewModel.declineCall(ringingRoom) },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 42.dp)
+            )
+        }
+        } // end root Box
 
         if (showNewGroupDialog) {
             NewGroupDialog(
@@ -836,7 +1451,7 @@ private fun TabIconWithBadge(
     unreadChats: Int
 ) {
     val icon = when (tab) {
-        MainTab.CHATS -> if (selected) Icons.Filled.Chat else Icons.Outlined.ChatBubbleOutline
+        MainTab.CHATS -> if (selected) Icons.AutoMirrored.Filled.Chat else Icons.Outlined.ChatBubbleOutline
         MainTab.AI -> if (selected) Icons.Rounded.AutoAwesome else Icons.Outlined.AutoAwesome
         MainTab.UPDATES -> if (selected) Icons.Filled.DonutLarge else Icons.Outlined.DonutLarge
         MainTab.CALLS -> if (selected) Icons.Filled.Call else Icons.Outlined.Call

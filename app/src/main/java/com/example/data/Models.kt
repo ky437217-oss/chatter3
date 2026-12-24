@@ -139,6 +139,77 @@ data class CallLog(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class SavedContact(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val phoneDisplay: String = "",
+    val phoneNormalized: String = "",
+    val linkedUserId: String? = null,
+    val linkedPhotoUrl: String? = null,
+    val note: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class PhoneIndexEntry(
+    @DocumentId val phoneNormalized: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val photoUrl: String? = null,
+    val about: String = "Hey there! I am using Chatter.",
+    val online: Boolean = true,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CallRoom(
+    @DocumentId val id: String = "",
+    val conversationId: String? = null,
+    val callerId: String = "",
+    val callerName: String = "",
+    val callerPhotoUrl: String? = null,
+    val calleeId: String = "",
+    val calleeName: String = "",
+    val calleePhotoUrl: String? = null,
+    val memberUids: List<String> = emptyList(),
+    val callType: String = "voice",
+    val status: String = "ringing",
+    val callerMuted: Boolean = false,
+    val calleeMuted: Boolean = false,
+    val callerVideoOn: Boolean = false,
+    val calleeVideoOn: Boolean = false,
+    val endedBy: String? = null,
+    @ServerTimestamp val answeredAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun peerNameFor(currentUserId: String): String =
+        if (callerId == currentUserId) calleeName else callerName
+
+    fun peerIdFor(currentUserId: String): String =
+        if (callerId == currentUserId) calleeId else callerId
+
+    fun peerPhotoFor(currentUserId: String): String? =
+        if (callerId == currentUserId) calleePhotoUrl else callerPhotoUrl
+
+    fun isMutedFor(currentUserId: String): Boolean =
+        if (callerId == currentUserId) callerMuted else calleeMuted
+
+    fun isVideoOnFor(currentUserId: String): Boolean =
+        if (callerId == currentUserId) callerVideoOn else calleeVideoOn
+
+    fun isPeerMutedFor(currentUserId: String): Boolean =
+        if (callerId == currentUserId) calleeMuted else callerMuted
+
+    fun isPeerVideoOnFor(currentUserId: String): Boolean =
+        if (callerId == currentUserId) calleeVideoOn else callerVideoOn
+}
+
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
     data class Success<T>(val data: T) : UiState<T>
@@ -164,6 +235,8 @@ sealed interface AppRoute {
     data object Home : AppRoute
     data class ChatDetail(val conversationId: String) : AppRoute
     data class ChatInfo(val conversationId: String) : AppRoute
+    data class ActiveCall(val callRoomId: String) : AppRoute
     data object Settings : AppRoute
+    data object Notifications : AppRoute
     data object StarredMessages : AppRoute
 }

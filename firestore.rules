@@ -127,6 +127,47 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidSavedContact(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.phoneDisplay is string && data.phoneDisplay.size() >= 7 && data.phoneDisplay.size() <= 30 &&
+             data.phoneNormalized is string && data.phoneNormalized.matches('^[0-9]{7,15}$') &&
+             (!('linkedUserId' in data) || data.linkedUserId == null || (data.linkedUserId is string && data.linkedUserId.size() <= 128)) &&
+             (!('linkedPhotoUrl' in data) || isSafeUrl(data.linkedPhotoUrl)) &&
+             (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 160)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPhoneIndex(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             (!('photoUrl' in data) || isSafeUrl(data.photoUrl)) &&
+             data.about is string && data.about.size() <= 140 &&
+             data.online is bool &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCallRoom(data) {
+      return (!('conversationId' in data) || data.conversationId == null || (data.conversationId is string && data.conversationId.size() <= 128)) &&
+             data.callerId is string && data.callerId.size() >= 1 && data.callerId.size() <= 128 &&
+             data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 80 &&
+             (!('callerPhotoUrl' in data) || isSafeUrl(data.callerPhotoUrl)) &&
+             data.calleeId is string && data.calleeId.size() >= 1 && data.calleeId.size() <= 128 &&
+             data.calleeName is string && data.calleeName.size() >= 1 && data.calleeName.size() <= 80 &&
+             (!('calleePhotoUrl' in data) || isSafeUrl(data.calleePhotoUrl)) &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 && data.memberUids[0] is string &&
+             data.callType in ['voice', 'video'] &&
+             data.status in ['ringing', 'active', 'declined', 'ended', 'missed'] &&
+             data.callerMuted is bool &&
+             data.calleeMuted is bool &&
+             data.callerVideoOn is bool &&
+             data.calleeVideoOn is bool &&
+             (!('endedBy' in data) || data.endedBy == null || (data.endedBy is string && data.endedBy.size() <= 128)) &&
+             (!('answeredAt' in data) || data.answeredAt == null || (data.answeredAt is timestamp && data.answeredAt <= request.time)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // --- 1. Private User Profiles (/users/{userId}) ---
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -168,6 +209,28 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['durationSec', 'direction', 'updatedAt']);
 
         allow delete: if isValidId(userId) && isValidId(callId) && isOwner(userId);
+      }
+
+      // User-scoped Saved Contacts (/users/{userId}/savedContacts/{contactId})
+      match /savedContacts/{contactId} {
+        allow get: if isValidId(userId) && isValidId(contactId) && isOwner(userId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(contactId) &&
+                         incoming().keys().hasAll(['name', 'phoneDisplay', 'phoneNormalized', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['name', 'phoneDisplay', 'phoneNormalized', 'linkedUserId', 'linkedPhotoUrl', 'note', 'createdAt', 'updatedAt']) &&
+                         isValidSavedContact(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(contactId) &&
+                         isValidSavedContact(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phoneDisplay', 'phoneNormalized', 'linkedUserId', 'linkedPhotoUrl', 'note', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(contactId) && isOwner(userId);
       }
     }
 
@@ -326,6 +389,69 @@ service cloud.firestore {
                        );
 
       allow delete: if isSignedIn() && isValidId(statusId) && existing().userId == request.auth.uid;
+    }
+
+    // --- 5. Exact Phone Number Lookup (/phoneIndex/{phoneDigits}, NO LIST to prevent scraping) ---
+    match /phoneIndex/{phoneDigits} {
+      allow get: if isSignedIn() && phoneDigits.matches('^[0-9]{7,15}$');
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       phoneDigits.matches('^[0-9]{7,15}$') &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'about', 'online', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'photoUrl', 'about', 'online', 'updatedAt']) &&
+                       isValidPhoneIndex(incoming());
+
+      allow update: if isSignedIn() &&
+                       phoneDigits.matches('^[0-9]{7,15}$') &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'photoUrl', 'about', 'online', 'updatedAt']) &&
+                       isValidPhoneIndex(incoming());
+
+      allow delete: if isSignedIn() && phoneDigits.matches('^[0-9]{7,15}$') && existing().userId == request.auth.uid;
+    }
+
+    // --- 6. Real-Time Call Signaling Rooms (/callRooms/{callId}) ---
+    match /callRooms/{callId} {
+      allow get: if isSignedIn() && isValidId(callId) && request.auth.uid in existing().memberUids;
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(callId) &&
+                       incoming().callerId == request.auth.uid &&
+                       request.auth.uid in incoming().memberUids &&
+                       incoming().status == 'ringing' &&
+                       incoming().keys().hasAll([
+                         'callerId', 'callerName', 'calleeId', 'calleeName',
+                         'memberUids', 'callType', 'status',
+                         'callerMuted', 'calleeMuted', 'callerVideoOn', 'calleeVideoOn',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'conversationId', 'callerId', 'callerName', 'callerPhotoUrl',
+                         'calleeId', 'calleeName', 'calleePhotoUrl',
+                         'memberUids', 'callType', 'status',
+                         'callerMuted', 'calleeMuted', 'callerVideoOn', 'calleeVideoOn',
+                         'endedBy', 'answeredAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidCallRoom(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(callId) &&
+                       request.auth.uid in existing().memberUids &&
+                       incoming().callerId == existing().callerId &&
+                       incoming().calleeId == existing().calleeId &&
+                       incoming().memberUids == existing().memberUids &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'status', 'callerMuted', 'calleeMuted', 'callerVideoOn', 'calleeVideoOn',
+                         'endedBy', 'answeredAt', 'updatedAt'
+                       ]) &&
+                       isValidCallRoom(incoming());
+
+      allow delete: if isSignedIn() && isValidId(callId) && request.auth.uid in existing().memberUids;
     }
   }
 }

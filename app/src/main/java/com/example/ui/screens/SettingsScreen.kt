@@ -24,8 +24,12 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Visibility
@@ -59,6 +63,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.DeviceSecuritySnapshot
+import com.example.data.NotificationPreferences
 import com.example.data.UserProfile
 import com.example.ui.components.AvatarCircle
 
@@ -72,10 +77,18 @@ fun SettingsScreen(
     isDarkTheme: Boolean,
     showChatWallpaper: Boolean = true,
     screenPrivacyEnabled: Boolean = false,
+    appLockEnabled: Boolean = false,
+    notificationPrefs: NotificationPreferences = NotificationPreferences(),
+    notificationPermissionGranted: Boolean = true,
     securitySnapshot: DeviceSecuritySnapshot? = null,
     onToggleDarkTheme: () -> Unit,
     onToggleChatWallpaper: () -> Unit = {},
     onToggleScreenPrivacy: (Boolean) -> Unit = {},
+    onToggleAppLock: (Boolean) -> Unit = {},
+    onLockNow: () -> Unit = {},
+    onUpdateNotificationPrefs: (NotificationPreferences) -> Unit = {},
+    onRequestNotificationPermission: () -> Unit = {},
+    onSendTestNotification: () -> Unit = {},
     onOpenStarredMessages: () -> Unit = {},
     onSaveProfile: (displayName: String, about: String, phone: String?, online: Boolean) -> Unit,
     onSignOut: () -> Unit,
@@ -203,6 +216,130 @@ fun SettingsScreen(
                 }
             )
 
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+            Text(
+                text = "Notifications",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp)
+            )
+
+            if (!notificationPermissionGranted) {
+                ListItem(
+                    headlineContent = { Text("Allow system notifications") },
+                    supportingContent = { Text("Required on Android 13+ for message and call alerts") },
+                    leadingContent = {
+                        Icon(
+                            Icons.Rounded.NotificationsOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    },
+                    trailingContent = {
+                        TextButton(
+                            onClick = onRequestNotificationPermission,
+                            modifier = Modifier.testTag("settings_allow_notifications_button")
+                        ) {
+                            Text("Allow")
+                        }
+                    }
+                )
+            }
+
+            ListItem(
+                headlineContent = { Text("Message alerts") },
+                supportingContent = { Text("Notify on incoming chats and group room replies") },
+                leadingContent = { Icon(Icons.Rounded.Notifications, contentDescription = null) },
+                trailingContent = {
+                    Switch(
+                        checked = notificationPrefs.messagesEnabled,
+                        onCheckedChange = {
+                            onUpdateNotificationPrefs(notificationPrefs.copy(messagesEnabled = it))
+                        },
+                        modifier = Modifier.testTag("notif_messages_switch")
+                    )
+                }
+            )
+
+            ListItem(
+                headlineContent = { Text("Call alerts") },
+                supportingContent = { Text("High-priority heads-up banner for voice & video calls") },
+                leadingContent = { Icon(Icons.Rounded.NotificationsActive, contentDescription = null) },
+                trailingContent = {
+                    Switch(
+                        checked = notificationPrefs.callsEnabled,
+                        onCheckedChange = {
+                            onUpdateNotificationPrefs(notificationPrefs.copy(callsEnabled = it))
+                        },
+                        modifier = Modifier.testTag("notif_calls_switch")
+                    )
+                }
+            )
+
+            ListItem(
+                headlineContent = { Text("Chatter AI alerts") },
+                supportingContent = { Text("Notify when long AI summaries or tasks complete") },
+                leadingContent = { Icon(Icons.Rounded.Notifications, contentDescription = null) },
+                trailingContent = {
+                    Switch(
+                        checked = notificationPrefs.aiEnabled,
+                        onCheckedChange = {
+                            onUpdateNotificationPrefs(notificationPrefs.copy(aiEnabled = it))
+                        },
+                        modifier = Modifier.testTag("notif_ai_switch")
+                    )
+                }
+            )
+
+            ListItem(
+                headlineContent = { Text("Pulse update alerts") },
+                supportingContent = { Text("Notify when someone posts a new 24h Pulse status") },
+                leadingContent = { Icon(Icons.Rounded.Notifications, contentDescription = null) },
+                trailingContent = {
+                    Switch(
+                        checked = notificationPrefs.statusEnabled,
+                        onCheckedChange = {
+                            onUpdateNotificationPrefs(notificationPrefs.copy(statusEnabled = it))
+                        },
+                        modifier = Modifier.testTag("notif_status_switch")
+                    )
+                }
+            )
+
+            ListItem(
+                headlineContent = { Text("Hide message previews") },
+                supportingContent = { Text("Show only 'New message' in system notification shade") },
+                leadingContent = { Icon(Icons.Rounded.Visibility, contentDescription = null) },
+                trailingContent = {
+                    Switch(
+                        checked = notificationPrefs.hidePreviews,
+                        onCheckedChange = {
+                            onUpdateNotificationPrefs(notificationPrefs.copy(hidePreviews = it))
+                        },
+                        modifier = Modifier.testTag("notif_hide_previews_switch")
+                    )
+                }
+            )
+
+            ListItem(
+                headlineContent = { Text("Send test notification") },
+                supportingContent = { Text("Verify that Android alerts and sounds appear immediately") },
+                leadingContent = { Icon(Icons.Rounded.NotificationsActive, contentDescription = null) },
+                modifier = Modifier
+                    .clickable(onClick = onSendTestNotification)
+                    .testTag("settings_test_notification_row")
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+            Text(
+                text = "Privacy & Protection",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp)
+            )
+
             ListItem(
                 headlineContent = { Text("Screen privacy") },
                 supportingContent = { Text("Block screenshots, screen recording, and Recents previews") },
@@ -215,6 +352,30 @@ fun SettingsScreen(
                     )
                 }
             )
+
+            ListItem(
+                headlineContent = { Text("App lock (fingerprint / PIN)") },
+                supportingContent = { Text("Require your phone's screen lock whenever Chatter returns from background") },
+                leadingContent = { Icon(Icons.Rounded.Fingerprint, contentDescription = null) },
+                trailingContent = {
+                    Switch(
+                        checked = appLockEnabled,
+                        onCheckedChange = onToggleAppLock,
+                        modifier = Modifier.testTag("app_lock_switch")
+                    )
+                }
+            )
+
+            if (appLockEnabled) {
+                ListItem(
+                    headlineContent = { Text("Lock app now") },
+                    supportingContent = { Text("Immediately lock Chatter until you verify your identity") },
+                    leadingContent = { Icon(Icons.Rounded.Lock, contentDescription = null) },
+                    modifier = Modifier
+                        .clickable(onClick = onLockNow)
+                        .testTag("lock_now_row")
+                )
+            }
 
             if (securitySnapshot != null) {
                 Surface(
@@ -245,11 +406,22 @@ fun SettingsScreen(
                         SecurityStatusRow("Auto-backup disabled", securitySnapshot.backupDisabled)
                         SecurityStatusRow("Overlay & tapjacking guard", securitySnapshot.tapjackingProtected)
                         SecurityStatusRow("App Check attestation wired", securitySnapshot.appCheckConfigured)
+                        SecurityStatusRow("App lock (fingerprint / PIN)", securitySnapshot.appLockEnabled)
+                        SecurityStatusRow("Device screen lock configured", securitySnapshot.deviceLockConfigured)
+                        SecurityStatusRow("Android Keystore AES-256 ready", securitySnapshot.keystoreAvailable)
+                        SecurityStatusRow("Screen privacy (FLAG_SECURE)", securitySnapshot.screenPrivacyEnabled)
                         SecurityStatusRow(
                             if (securitySnapshot.sensitiveClipboard) "Sensitive clipboard masking (Android 13+)"
                             else "Clipboard masking (requires Android 13+)",
                             securitySnapshot.sensitiveClipboard
                         )
+                        if (!securitySnapshot.signingCertSha256Short.isNullOrBlank()) {
+                            Text(
+                                text = "Signing cert (SHA-256): ${securitySnapshot.signingCertSha256Short}…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         val envLabel = when {
                             securitySnapshot.hasRootIndicators -> "Environment: root indicators detected"
                             securitySnapshot.isEmulator -> "Environment: emulator / test device"

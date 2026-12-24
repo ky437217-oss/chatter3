@@ -29,13 +29,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -84,7 +87,9 @@ fun UpdatesScreen(
     onPostStatus: (text: String, bgIndex: Long) -> Unit,
     onMarkViewed: (StatusUpdate) -> Unit,
     onDeleteStatus: (String) -> Unit,
-    onMessageAuthor: (userId: String, userName: String) -> Unit
+    onMessageAuthor: (userId: String, userName: String) -> Unit,
+    isGeneratingCaption: Boolean = false,
+    onGenerateCaption: (topic: String, mood: String, onResult: (String) -> Unit) -> Unit = { _, _, _ -> }
 ) {
     var showComposer by remember { mutableStateOf(false) }
     var viewingStatus by remember { mutableStateOf<StatusUpdate?>(null) }
@@ -277,6 +282,8 @@ fun UpdatesScreen(
 
     if (showComposer) {
         StatusComposerDialog(
+            isGeneratingCaption = isGeneratingCaption,
+            onGenerateCaption = onGenerateCaption,
             onDismiss = { showComposer = false },
             onPost = { text, bgIndex ->
                 onPostStatus(text, bgIndex)
@@ -376,11 +383,15 @@ private fun StatusUpdateRow(
 
 @Composable
 private fun StatusComposerDialog(
+    isGeneratingCaption: Boolean,
+    onGenerateCaption: (topic: String, mood: String, onResult: (String) -> Unit) -> Unit,
     onDismiss: () -> Unit,
     onPost: (String, Long) -> Unit
 ) {
     var text by remember { mutableStateOf("") }
     var bgIndex by remember { mutableIntStateOf(0) }
+    var selectedMood by remember { mutableStateOf("Vibe") }
+    val moods = listOf("Vibe", "Funny", "Grateful", "Hustle", "Chill")
     val gradient = StatusBackgrounds[bgIndex.coerceIn(0, StatusBackgrounds.lastIndex)]
 
     AlertDialog(
@@ -408,12 +419,54 @@ private fun StatusComposerDialog(
                 OutlinedTextField(
                     value = text,
                     onValueChange = { if (it.length <= 280) text = it },
-                    placeholder = { Text("What's on your mind?") },
+                    placeholder = { Text("What's on your mind? (or tap AI Write)") },
                     maxLines = 3,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("status_text_input")
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(moods) { mood ->
+                            AssistChip(
+                                onClick = { selectedMood = mood },
+                                label = {
+                                    Text(
+                                        text = mood,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selectedMood == mood) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    TextButton(
+                        onClick = {
+                            onGenerateCaption(text, selectedMood) { generated ->
+                                text = generated
+                            }
+                        },
+                        enabled = !isGeneratingCaption,
+                        modifier = Modifier.testTag("status_ai_write_button")
+                    ) {
+                        if (isGeneratingCaption) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        } else {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("AI")
+                    }
+                }
                 Spacer(modifier = Modifier.height(10.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     itemsIndexed(StatusBackgrounds) { index, colors ->

@@ -29,6 +29,13 @@ Chatter is a **serverless Android app** (Kotlin + Jetpack Compose) built directl
   - Conversation create enforces `lastMessageSenderId == request.auth.uid`
   - Status viewer updates enforce monotonic self-addition only (`viewedBy`)
 - **App Check Client Wiring** (`AppCheckHelper.kt`): debug token in debug builds and reCAPTCHA Enterprise provider in release builds.
+- **On-Device Android Protection** (`AndroidProtectionHelper.kt` + `AppLockScreen.kt`):
+  - Optional **App Lock (fingerprint / face / PIN / pattern)** via native `KeyguardManager.createConfirmDeviceCredentialIntent` with automatic re-lock on background (`onStop`) and manual **Lock app now** action in Settings.
+  - **Screen Privacy (`FLAG_SECURE`)** toggle to block screenshots, screen recording, and Recents previews.
+  - **Overlay / Tapjacking defense** (`filterTouchesWhenObscured = true`) on window decor and content root.
+  - **Sensitive Clipboard Masking** (`ClipDescription.EXTRA_IS_SENSITIVE`) on Android 13+.
+  - **Android Keystore AES-256-GCM health check** (`chatter_integrity_aes_key`) and live **APK signing certificate SHA-256 digest** surfaced in Settings -> Android protection.
+  - **Release R8 shrinking & obfuscation** (`isMinifyEnabled = true`, `isShrinkResources = true`, `proguard-rules.pro` stripping `Log.v`/`Log.d`, `res/raw/keep.xml` preserving dynamically looked-up Firebase resource names).
 
 ---
 
@@ -95,4 +102,4 @@ For full production load testing of any custom HTTP backend you add later, use *
 | Crypto & Network (`MASVS-NETWORK`) | Verified | HTTPS-only via `network_security_config.xml`; system CAs only; no custom trust-all SSL managers. |
 | Auth & Access (`MASVS-AUTH`) | Verified | Google Sign-In via Credential Manager (no anonymous auth); zero-trust Firestore rules verified by emulator tests. |
 | Input & URI Safety (`MASVS-PLATFORM`) | Verified | `SecurityGuard` + Firestore `isSafeUrl` reject `javascript:`, `http://`, `data:`, `file://`, and bidi/control chars. |
-| Resilience & Abuse (`MASVS-RESILIENCE`) | Partial | Client `SecurityGuard` + App Check client wired; **remaining Console steps**: enforce App Check in Firebase Console, restrict API keys by SHA-1, enable R8 minification for release builds. |
+| Resilience & Abuse (`MASVS-RESILIENCE`) | Partial | Client `SecurityGuard`, App Lock, Keystore AES-256 check, signing cert digest, `FLAG_SECURE`, tapjacking guard, R8 release minification, and App Check client wired; **remaining Console steps**: enforce App Check in Firebase Console, restrict API keys by SHA-1, and add Play Integrity / Cloud Armor if scaling a custom backend. |
