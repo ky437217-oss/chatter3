@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class ChatterContactsCallsViewModel(
-    private val repo: ChatterContactsCallsRepo,
+    val repo: ChatterContactsCallsRepo,
     val currentUserId: String
 ) : ViewModel() {
 

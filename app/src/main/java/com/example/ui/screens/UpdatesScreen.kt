@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +49,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -93,6 +96,7 @@ fun UpdatesScreen(
 ) {
     var showComposer by remember { mutableStateOf(false) }
     var viewingStatus by remember { mutableStateOf<StatusUpdate?>(null) }
+    var pendingDeleteStatus by remember { mutableStateOf<StatusUpdate?>(null) }
 
     when (statusesState) {
         is UiState.Loading -> LoadingCenter()
@@ -298,12 +302,37 @@ fun UpdatesScreen(
             isMine = status.userId == currentUserId,
             onDismiss = { viewingStatus = null },
             onDelete = {
-                onDeleteStatus(status.id)
+                pendingDeleteStatus = status
                 viewingStatus = null
             },
             onReply = {
                 viewingStatus = null
                 onMessageAuthor(status.userId, status.userName)
+            }
+        )
+    }
+
+    pendingDeleteStatus?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteStatus = null },
+            title = { Text("Delete status?") },
+            text = { Text("This removes your active status update for everyone.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteStatus(target.id)
+                        pendingDeleteStatus = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteStatus = null }) { Text("Cancel") }
             }
         )
     }
@@ -468,29 +497,37 @@ private fun StatusComposerDialog(
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     itemsIndexed(StatusBackgrounds) { index, colors ->
                         val selected = index == bgIndex
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .minimumInteractiveComponentSize()
+                                .size(48.dp)
                                 .clip(CircleShape)
-                                .background(Brush.linearGradient(colors))
-                                .border(
-                                    width = if (selected) 2.5.dp else 0.dp,
-                                    color = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
-                                    shape = CircleShape
-                                )
                                 .clickable { bgIndex = index },
                             contentAlignment = Alignment.Center
                         ) {
-                            if (selected) {
-                                Icon(
-                                    Icons.Rounded.Check,
-                                    contentDescription = "Selected",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Brush.linearGradient(colors))
+                                    .border(
+                                        width = if (selected) 2.5.dp else 0.dp,
+                                        color = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
+                                        shape = CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        contentDescription = "Selected background",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -600,11 +637,12 @@ private fun StatusViewerDialog(
             )
 
             Surface(
-                color = Color.Black.copy(alpha = 0.25f),
-                shape = RoundedCornerShape(22.dp),
+                color = Color.Black.copy(alpha = 0.28f),
+                shape = RoundedCornerShape(24.dp),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 12.dp)
+                    .heightIn(min = 48.dp)
                     .clickable(enabled = !isMine, onClick = onReply)
             ) {
                 Row(

@@ -453,22 +453,23 @@ class ChatterRepository(
         avatarColor: Long,
         newMembers: List<DirectoryEntry> = emptyList()
     ): Result<Unit> {
-        val safeTitle = title.trim().take(80)
+        val safeTitle = SecurityGuard.sanitizeText(title, 80)
         if (safeTitle.isEmpty()) {
             return Result.failure(IllegalArgumentException("Group name cannot be empty."))
         }
+        val safeDescription = SecurityGuard.sanitizeText(description, 240)
         return try {
             requireUserId()
             val updatedUids = (conversation.memberUids + newMembers.map { it.userId }).distinct().take(50)
             val updatedNames = conversation.memberNames.toMutableMap()
             newMembers.forEach { member ->
-                updatedNames[member.userId] = member.displayName.trim().ifBlank { "Member" }.take(80)
+                updatedNames[member.userId] = SecurityGuard.sanitizeText(member.displayName, 80).ifBlank { "Member" }
             }
             db.collection("conversations").document(conversation.id)
                 .update(
                     mapOf(
                         "title" to safeTitle,
-                        "description" to description.trim().take(240),
+                        "description" to safeDescription,
                         "avatarColor" to avatarColor.coerceIn(0L, 7L),
                         "memberUids" to updatedUids,
                         "memberNames" to updatedNames,
@@ -524,6 +525,7 @@ class ChatterRepository(
         type: String = "text",
         attachmentName: String? = null,
         attachmentUri: String? = null,
+        attachmentDataBase64: String? = null,
         voiceDurationSec: Long? = null,
         replyTo: Message? = null
     ): Result<Unit> {
@@ -533,6 +535,10 @@ class ChatterRepository(
         }
         val safeAttachmentUri = SecurityGuard.sanitizeUri(attachmentUri)
         val safeAttachmentName = attachmentName?.let { SecurityGuard.sanitizeText(it, 120) }?.takeIf { it.isNotEmpty() }
+        val safeAttachmentData = attachmentDataBase64?.takeIf { it.isNotBlank() && it.length <= MAX_ATTACHMENT_BASE64_CHARS }
+        if (!attachmentDataBase64.isNullOrBlank() && safeAttachmentData == null) {
+            return Result.failure(IllegalArgumentException("Media attachment is too large to send. Try a shorter clip or smaller photo."))
+        }
         return try {
             val uid = requireUserId()
             val safeSender = SecurityGuard.sanitizeText(senderName, 80).ifBlank { "You" }
@@ -551,6 +557,7 @@ class ChatterRepository(
                 "status" to initialStatus,
                 "attachmentName" to safeAttachmentName,
                 "attachmentUri" to safeAttachmentUri,
+                "attachmentDataBase64" to safeAttachmentData,
                 "voiceDurationSec" to voiceDurationSec?.coerceIn(0L, 3600L),
                 "replyToId" to replyTo?.id?.take(128)?.takeIf { it.isNotBlank() },
                 "replyToText" to replyTo?.text?.take(240)?.takeIf { it.isNotBlank() },
@@ -790,8 +797,8 @@ class ChatterRepository(
     suspend fun markStatusViewed(status: StatusUpdate): Result<Unit> {
         return try {
             val uid = requireUserId()
-            if (uid in status.viewedBy) return Result.success(Unit)
-            val updated = (status.viewedBy + uid).distinct().take(100)
+            if (uid in status.viewedBy || status.viewedBy.size >= 100) return Result.success(Unit)
+            val updated = (status.viewedBy + uid).distinct()
             db.collection("statuses").document(status.id)
                 .update(
                     mapOf(

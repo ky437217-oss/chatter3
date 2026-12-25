@@ -103,6 +103,6 @@ jobs:
         with:
           tag_name: latest
           name: Chatter v1.3 (Latest APK)
-          body: Automatically built debug APK v1.3 (versionCode 4) with reCAPTCHA Enterprise App Check enabled for non-preview builds, AI Studio preview debug token support, and verified Firebase SHA-1 config.
+          body: Automatically built debug APK v1.3 (versionCode 4) with cross-device photo sharing and full-screen viewer, AAC voice note recording & playback, peer-to-peer WebRTC voice/video calling, reCAPTCHA Enterprise App Check (plus preview debug token support), AI 403 diagnostic copy button, and UI/accessibility refinements.
           files: app/build/outputs/apk/debug/app-debug.apk
           make_latest: "true"

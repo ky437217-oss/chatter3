@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -455,10 +456,16 @@ fun ChatsScreen(
                 Text("This removes \"${conv.displayTitle(currentUserId)}\" from your chat list.")
             },
             confirmButton = {
-                Button(onClick = {
-                    onDeleteConversation(conv)
-                    deleteConfirmTarget = null
-                }) {
+                Button(
+                    onClick = {
+                        onDeleteConversation(conv)
+                        deleteConfirmTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
                     Text("Delete")
                 }
             },
@@ -538,6 +545,7 @@ private fun ConversationRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (unread > 0) FontWeight.SemiBold else FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

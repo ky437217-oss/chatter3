@@ -6,16 +6,17 @@ import android.content.pm.PackageManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
-import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,39 +53,51 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.CallRoom
+import com.example.data.ChatterContactsCallsRepo
+import com.example.data.WebRtcCallManager
 import com.example.ui.components.AvatarCircle
 import com.example.ui.components.formatDuration
 import kotlinx.coroutines.delay
+import org.webrtc.EglBase
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
 
 @Composable
 fun ActiveCallScreen(
     room: CallRoom?,
     currentUserId: String,
+    repo: ChatterContactsCallsRepo,
     onAccept: (CallRoom) -> Unit,
     onDecline: (CallRoom) -> Unit,
     onUpdateMedia: (room: CallRoom, muted: Boolean, videoOn: Boolean) -> Unit,
     onEndCall: (room: CallRoom?, durationSec: Long) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
@@ -106,7 +119,7 @@ fun ActiveCallScreen(
     var isMuted by remember(room?.id) { mutableStateOf(false) }
     var isSpeakerOn by remember(room?.id, isVideoCall) { mutableStateOf(isVideoCall) }
     var isVideoEnabled by remember(room?.id, isVideoCall) { mutableStateOf(isVideoCall) }
-    var useFrontCamera by remember { mutableStateOf(true) }
+    var useFrontCamera by remember(room?.id) { mutableStateOf(true) }
     var elapsedSeconds by remember(room?.id) { mutableLongStateOf(0L) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -128,7 +141,57 @@ fun ActiveCallScreen(
         }
     }
 
-    // Manage real Android audio routing mode while in call
+    // Real peer-to-peer WebRTC manager tied to the active call room
+    val rtcManager = remember(room?.id, room?.callerId, isVideoCall) {
+        if (room != null && room.id.isNotBlank()) {
+            WebRtcCallManager(
+                context = context.applicationContext,
+                roomId = room.id,
+                currentUserId = currentUserId,
+                isCaller = room.callerId == currentUserId,
+                isVideoCall = isVideoCall,
+                repo = repo,
+                scope = scope
+            )
+        } else null
+    }
+
+    val mediaStatus by (rtcManager?.mediaStatus?.collectAsState()
+        ?: remember { mutableStateOf("Connecting…") })
+    val localVideoTrack by (rtcManager?.localVideoTrack?.collectAsState()
+        ?: remember { mutableStateOf<VideoTrack?>(null) })
+    val remoteVideoTrack by (rtcManager?.remoteVideoTrack?.collectAsState()
+        ?: remember { mutableStateOf<VideoTrack?>(null) })
+
+    val shouldStartRtc = room != null && (
+        (room.callerId == currentUserId && room.status in setOf("ringing", "active")) ||
+            (room.calleeId == currentUserId && room.status == "active")
+        )
+
+    LaunchedEffect(rtcManager, shouldStartRtc, hasMicPermission, hasCameraPermission) {
+        if (rtcManager != null && shouldStartRtc && (hasMicPermission || (isVideoCall && hasCameraPermission))) {
+            rtcManager.start(
+                hasMicPermission = hasMicPermission,
+                hasCameraPermission = hasCameraPermission
+            )
+        }
+    }
+
+    LaunchedEffect(rtcManager, isMuted) {
+        rtcManager?.setMuted(isMuted)
+    }
+
+    LaunchedEffect(rtcManager, isVideoEnabled) {
+        rtcManager?.setVideoEnabled(isVideoEnabled)
+    }
+
+    DisposableEffect(rtcManager) {
+        onDispose {
+            rtcManager?.close()
+        }
+    }
+
+    // Manage real Android communication audio routing while in call
     DisposableEffect(audioManager, isSpeakerOn, isMuted) {
         if (audioManager != null) {
             runCatching {
@@ -186,9 +249,42 @@ fun ActiveCallScreen(
         onEndCall(room, elapsedSeconds)
     }
 
+    // Keep screen awake during active/ringing calls
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val prev = view.keepScreenOn
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = prev }
+    }
+
+    val pulseTransition = rememberInfiniteTransition(label = "call_pulse")
+    val pulseScale by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.24f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "pulse_scale"
+    )
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "pulse_alpha"
+    )
+
     val peerName = room?.peerNameFor(currentUserId) ?: "Chatter Call"
     val peerPhoto = room?.peerPhotoFor(currentUserId)
     val isIncomingRinging = room != null && room.status == "ringing" && room.calleeId == currentUserId
+    val isEndedOrDeclined = room?.status in setOf("ended", "declined")
+    val showRemoteFullScreen = isVideoCall && remoteVideoTrack != null && !isEndedOrDeclined
+    val showLocalFullScreen = isVideoCall && !showRemoteFullScreen && localVideoTrack != null && isVideoEnabled && hasCameraPermission && !isEndedOrDeclined
+    val showLocalPip = isVideoCall && showRemoteFullScreen && localVideoTrack != null && isVideoEnabled && hasCameraPermission
+
     val statusLabel = when (room?.status) {
         "ringing" -> if (isIncomingRinging) "Incoming ${room.callType} call..." else "Ringing..."
         "active" -> formatDuration(elapsedSeconds)
@@ -207,13 +303,24 @@ fun ActiveCallScreen(
                 )
             )
     ) {
-        // Real CameraX live preview when video is enabled & camera permission granted
-        if (isVideoEnabled && hasCameraPermission && room?.status !in setOf("ended", "declined")) {
-            CameraPreviewSurface(
-                useFrontCamera = useFrontCamera,
+        // Full-screen remote video track (or local preview until remote arrives)
+        if (rtcManager != null && showRemoteFullScreen) {
+            WebRtcVideoView(
+                videoTrack = remoteVideoTrack,
+                eglBase = rtcManager.eglBase,
+                mirror = false,
                 modifier = Modifier.fillMaxSize()
             )
-            // Subtle dark scrim so controls & labels stay legible over camera feed
+        } else if (rtcManager != null && showLocalFullScreen) {
+            WebRtcVideoView(
+                videoTrack = localVideoTrack,
+                eglBase = rtcManager.eglBase,
+                mirror = useFrontCamera,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        if (showRemoteFullScreen || showLocalFullScreen) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -221,12 +328,33 @@ fun ActiveCallScreen(
                         Brush.verticalGradient(
                             colors = listOf(
                                 Color.Black.copy(alpha = 0.55f),
-                                Color.Black.copy(alpha = 0.15f),
+                                Color.Black.copy(alpha = 0.12f),
                                 Color.Black.copy(alpha = 0.72f)
                             )
                         )
                     )
             )
+        }
+
+        // Local picture-in-picture overlay during active two-way video call
+        if (rtcManager != null && showLocalPip) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.5f)),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(top = 64.dp, end = 16.dp)
+                    .size(width = 104.dp, height = 148.dp)
+            ) {
+                WebRtcVideoView(
+                    videoTrack = localVideoTrack,
+                    eglBase = rtcManager.eglBase,
+                    mirror = useFrontCamera,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
 
         Column(
@@ -248,7 +376,7 @@ fun ActiveCallScreen(
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
                 ) {
                     Text(
-                        text = if (isVideoCall) "Video Call • Live Signaling" else "Voice Call • Live Signaling",
+                        text = if (isVideoCall) "Video Call • WebRTC" else "Voice Call • WebRTC",
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White.copy(alpha = 0.92f),
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
@@ -257,13 +385,27 @@ fun ActiveCallScreen(
 
                 Spacer(modifier = Modifier.height(22.dp))
 
-                if (!isVideoEnabled || !hasCameraPermission) {
-                    AvatarCircle(
-                        name = peerName,
-                        photoUrl = peerPhoto,
-                        size = 112.dp
-                    )
-                    Spacer(modifier = Modifier.height(18.dp))
+                if (!showRemoteFullScreen && !showLocalFullScreen) {
+                    val isWaiting = room?.status == "ringing" ||
+                        mediaStatus.contains("Calling", ignoreCase = true) ||
+                        mediaStatus.contains("Connecting", ignoreCase = true)
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(144.dp)) {
+                        if (isWaiting) {
+                            Box(
+                                modifier = Modifier
+                                    .size(116.dp)
+                                    .scale(pulseScale)
+                                    .alpha(pulseAlpha)
+                                    .border(2.dp, Color(0xFF9DE6FF), CircleShape)
+                            )
+                        }
+                        AvatarCircle(
+                            name = peerName,
+                            photoUrl = peerPhoto,
+                            size = 112.dp
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
                 }
 
                 Text(
@@ -289,7 +431,7 @@ fun ActiveCallScreen(
                     )
                 }
 
-                if (isVideoCall && !hasCameraPermission) {
+                if ((!hasMicPermission || (isVideoCall && !hasCameraPermission)) && room?.status !in setOf("ended", "declined")) {
                     Spacer(modifier = Modifier.height(14.dp))
                     Surface(
                         color = Color.White.copy(alpha = 0.14f),
@@ -300,7 +442,11 @@ fun ActiveCallScreen(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                text = "Camera permission is needed for live video preview.",
+                                text = if (isVideoCall) {
+                                    "Microphone and camera permissions are needed for video calls."
+                                } else {
+                                    "Microphone permission is needed to send your voice."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White,
                                 textAlign = TextAlign.Center
@@ -308,12 +454,15 @@ fun ActiveCallScreen(
                             Spacer(modifier = Modifier.height(6.dp))
                             Button(
                                 onClick = {
-                                    permissionLauncher.launch(
+                                    val req = if (isVideoCall) {
                                         arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-                                    )
+                                    } else {
+                                        arrayOf(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                    permissionLauncher.launch(req)
                                 }
                             ) {
-                                Text("Allow camera & mic")
+                                Text(if (isVideoCall) "Allow camera & mic" else "Allow microphone")
                             }
                         }
                     }
@@ -326,9 +475,12 @@ fun ActiveCallScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Local camera & audio routing active • Add LiveKit/TURN server for remote media streams",
+                    text = mediaStatus,
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.65f),
+                    color = if (mediaStatus.contains("failed", ignoreCase = true) ||
+                        mediaStatus.contains("error", ignoreCase = true)
+                    ) Color(0xFFFFB4AB)
+                    else Color.White.copy(alpha = 0.82f),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
                 )
@@ -416,12 +568,15 @@ fun ActiveCallScreen(
                                 active = isSpeakerOn,
                                 onClick = { isSpeakerOn = !isSpeakerOn }
                             )
-                            if (isVideoEnabled && hasCameraPermission) {
+                            if (isVideoEnabled && hasCameraPermission && localVideoTrack != null) {
                                 CallControlButton(
                                     icon = Icons.Rounded.Cameraswitch,
                                     label = "Flip",
                                     active = false,
-                                    onClick = { useFrontCamera = !useFrontCamera }
+                                    onClick = {
+                                        useFrontCamera = !useFrontCamera
+                                        rtcManager?.switchCamera()
+                                    }
                                 )
                             }
                             IconButton(
@@ -477,47 +632,41 @@ private fun CallControlButton(
 }
 
 @Composable
-private fun CameraPreviewSurface(
-    useFrontCamera: Boolean,
+private fun WebRtcVideoView(
+    videoTrack: VideoTrack?,
+    eglBase: EglBase,
+    mirror: Boolean,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val previewView = remember {
-        PreviewView(context).apply {
-            scaleType = PreviewView.ScaleType.FILL_CENTER
+    val renderer = remember(eglBase) {
+        SurfaceViewRenderer(context).apply {
+            init(eglBase.eglBaseContext, null)
+            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+            setEnableHardwareScaler(true)
+            setMirror(mirror)
         }
     }
 
-    DisposableEffect(useFrontCamera, lifecycleOwner) {
-        val future = ProcessCameraProvider.getInstance(context)
-        val executor = ContextCompat.getMainExecutor(context)
-        var provider: ProcessCameraProvider? = null
-        future.addListener({
-            runCatching {
-                provider = future.get()
-                val preview = Preview.Builder().build().also {
-                    it.surfaceProvider = previewView.surfaceProvider
-                }
-                val selector = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA
-                else CameraSelector.DEFAULT_BACK_CAMERA
-                val safeSelector = if (provider?.hasCamera(selector) == true) selector
-                else if (provider?.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) == true) CameraSelector.DEFAULT_BACK_CAMERA
-                else CameraSelector.DEFAULT_FRONT_CAMERA
-                provider?.unbindAll()
-                provider?.bindToLifecycle(lifecycleOwner, safeSelector, preview)
-            }.onFailure { err ->
-                Log.w("ActiveCallScreen", "Camera preview unavailable", err)
-            }
-        }, executor)
+    LaunchedEffect(renderer, mirror) {
+        renderer.setMirror(mirror)
+    }
 
+    DisposableEffect(renderer, videoTrack) {
+        videoTrack?.addSink(renderer)
         onDispose {
-            runCatching { provider?.unbindAll() }
+            runCatching { videoTrack?.removeSink(renderer) }
+        }
+    }
+
+    DisposableEffect(renderer) {
+        onDispose {
+            runCatching { renderer.release() }
         }
     }
 
     AndroidView(
-        factory = { previewView },
+        factory = { renderer },
         modifier = modifier
     )
 }

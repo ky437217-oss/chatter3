@@ -20,6 +20,10 @@
 -dontwarn org.slf4j.**
 -dontwarn okio.**
 
+# WebRTC native peer-to-peer media keep rules
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+
 # Strip verbose and debug logs in release builds
 -assumenosideeffects class android.util.Log {
     public static int v(...);

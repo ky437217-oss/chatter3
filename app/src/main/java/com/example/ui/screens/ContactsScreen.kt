@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -90,6 +91,7 @@ fun ContactsScreen(
     val palette = ChatterThemeExtras.palette
     val context = LocalContext.current
     var showAddByNumber by remember { mutableStateOf(false) }
+    var pendingDeleteContact by remember { mutableStateOf<SavedContact?>(null) }
 
     val openDialer: (String) -> Unit = { raw ->
         val telUri = PhoneUtils.toDialUriString(raw)
@@ -362,7 +364,7 @@ fun ContactsScreen(
                                         Icon(Icons.Rounded.Share, contentDescription = "Invite to Chatter", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
-                                IconButton(onClick = { onDeleteSavedContact(contact.id) }) {
+                                IconButton(onClick = { pendingDeleteContact = contact }) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete contact", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
@@ -467,6 +469,31 @@ fun ContactsScreen(
                 onAddContactByNumber(name, phone, note) {
                     showAddByNumber = false
                 }
+            }
+        )
+    }
+
+    pendingDeleteContact?.let { contact ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteContact = null },
+            title = { Text("Remove contact?") },
+            text = { Text("Remove ${contact.name} (${contact.phoneDisplay}) from your saved numbers?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteSavedContact(contact.id)
+                        pendingDeleteContact = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteContact = null }) { Text("Cancel") }
             }
         )
     }

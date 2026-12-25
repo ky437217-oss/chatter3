@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -344,12 +345,18 @@ fun ChatInfoScreen(
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text("Delete chat?") },
-            text = { Text("This action removes the conversation from Firestore.") },
+            text = { Text("This removes the conversation and its messages.") },
             confirmButton = {
-                Button(onClick = {
-                    showDeleteConfirm = false
-                    onDeleteConversation()
-                }) { Text("Delete") }
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteConversation()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) { Text("Delete") }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }

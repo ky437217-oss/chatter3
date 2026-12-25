@@ -215,7 +215,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (hasInjectedDebugToken(intent)) {
+        if (BuildConfig.DEBUG && hasInjectedDebugToken(intent)) {
             configureAppCheck(this, intent)
         }
         consumeNotificationIntent(intent)
@@ -754,8 +754,8 @@ private fun AuthenticatedChatterApp(
                         onInChatSearchChange = viewModel::updateInChatSearchQuery,
                         onBack = { viewModel.navigateBack() },
                         onOpenInfo = { viewModel.navigateTo(AppRoute.ChatInfo(conv.id)) },
-                        onSendMessage = { text, type, attName, attUri, voiceSec ->
-                            viewModel.sendMessage(conv, text, type, attName, attUri, voiceSec)
+                        onSendMessage = { text, type, attName, attUri, voiceSec, attBase64 ->
+                            viewModel.sendMessage(conv, text, type, attName, attUri, voiceSec, attBase64)
                         },
                         onReplySelect = viewModel::setReplyingTo,
                         onToggleReaction = { msg, emoji -> viewModel.toggleReaction(conv.id, msg, emoji) },
@@ -958,6 +958,7 @@ private fun AuthenticatedChatterApp(
                 ActiveCallScreen(
                     room = activeCallRoom,
                     currentUserId = user.uid,
+                    repo = contactsCallsViewModel.repo,
                     onAccept = { room ->
                         contactsCallsViewModel.acceptCall(
                             room = room,

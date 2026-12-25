@@ -73,6 +73,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -94,6 +95,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AiChatBubble
 import com.example.data.AndroidProtectionHelper
+import com.example.data.AppCheckState
 import com.example.data.MessageDecision
 import com.example.data.RewriteTone
 import com.example.data.UiState
@@ -321,6 +323,7 @@ private fun AiAssistantPane(
                 },
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clickable(enabled = connectionState !is UiState.Loading) { onCheckConnection() }
                     .testTag("ai_connection_chip")
             ) {
@@ -381,19 +384,38 @@ private fun AiAssistantPane(
         }
 
         if (connectionState is UiState.Error) {
+            val siteKey = stringResource(R.string.recaptcha_site_key)
             Surface(
-                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
-                Text(
-                    text = connectionState.message,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(10.dp)
-                )
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text(
+                        text = connectionState.message,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = {
+                                val report = buildAppCheckReport(context.packageName, siteKey, connectionState.message)
+                                AndroidProtectionHelper.copyTextSecurely(context, "Chatter AI Diagnostics", report)
+                                onNotify("Copied App Check config details")
+                            },
+                            modifier = Modifier.testTag("ai_copy_config_button")
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Copy config")
+                        }
+                    }
+                }
             }
         }
 
@@ -487,6 +509,10 @@ private fun AiAssistantPane(
         }
 
         if (!error.isNullOrBlank()) {
+            val isAppCheckError = error.contains("App Check", ignoreCase = true) ||
+                error.contains("403", ignoreCase = true) ||
+                error.contains("reCAPTCHA", ignoreCase = true)
+            val siteKey = stringResource(R.string.recaptcha_site_key)
             Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
                 shape = RoundedCornerShape(12.dp),
@@ -494,22 +520,37 @@ private fun AiAssistantPane(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                     Text(
                         text = error,
                         color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f)
+                        style = MaterialTheme.typography.bodySmall
                     )
-                    if (canRetry) {
-                        TextButton(
-                            onClick = onRetryLastPrompt,
-                            modifier = Modifier.testTag("ai_retry_button")
+                    if (canRetry || isAppCheckError) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
                         ) {
-                            Text("Retry")
+                            if (isAppCheckError) {
+                                TextButton(
+                                    onClick = {
+                                        val report = buildAppCheckReport(context.packageName, siteKey, error)
+                                        AndroidProtectionHelper.copyTextSecurely(context, "Chatter AI Diagnostics", report)
+                                        onNotify("Copied App Check config details")
+                                    },
+                                    modifier = Modifier.testTag("ai_error_copy_config_button")
+                                ) {
+                                    Text("Copy config")
+                                }
+                            }
+                            if (canRetry) {
+                                TextButton(
+                                    onClick = onRetryLastPrompt,
+                                    modifier = Modifier.testTag("ai_retry_button")
+                                ) {
+                                    Text("Retry")
+                                }
+                            }
                         }
                     }
                 }
@@ -974,4 +1015,21 @@ private fun decodeBitmapFromUri(context: android.content.Context, uri: Uri): Bit
             }
         }
     }.getOrNull()
+}
+
+private fun buildAppCheckReport(
+    packageName: String,
+    siteKey: String,
+    errorMessage: String
+): String {
+    val initErr = AppCheckState.lastInitError?.takeIf { it.isNotBlank() } ?: "none"
+    return buildString {
+        appendLine("Chatter AI / App Check Diagnostics")
+        appendLine("Package: $packageName")
+        appendLine("Firebase Project: gen-lang-client-0071947037")
+        appendLine("App Check Provider: ${AppCheckState.activeProviderName}")
+        appendLine("Init Error: $initErr")
+        appendLine("reCAPTCHA Site Key: $siteKey")
+        appendLine("Last Error: $errorMessage")
+    }.trim()
 }

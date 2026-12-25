@@ -608,8 +608,10 @@ class ChatterAiService {
                 "app check" in lower || "403" in lower || "permission_denied" in lower -> {
                     val provider = AppCheckState.activeProviderName
                     val detail = raw.replace('\n', ' ').trim().take(120)
-                    val suffix = if (detail.isNotBlank()) " Detail: $detail" else ""
-                    "Chatter AI was blocked by Firebase App Check (403) using $provider.$suffix"
+                    val initErr = AppCheckState.lastInitError?.replace('\n', ' ')?.trim()?.take(100)
+                    val detailPart = if (detail.isNotBlank()) " Detail: $detail" else ""
+                    val initPart = if (!initErr.isNullOrBlank()) " (Init: $initErr)" else ""
+                    "Chatter AI was blocked by Firebase App Check (403) using $provider.$detailPart$initPart"
                 }
                 "429" in lower || "quota" in lower || "rate limit" in lower ->
                     "AI quota reached for now. Wait a few seconds and tap Retry."

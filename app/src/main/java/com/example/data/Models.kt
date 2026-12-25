@@ -96,6 +96,7 @@ data class Message(
     val status: String = "sent",
     val attachmentName: String? = null,
     val attachmentUri: String? = null,
+    val attachmentDataBase64: String? = null,
     val voiceDurationSec: Long? = null,
     val replyToId: String? = null,
     val replyToText: String? = null,

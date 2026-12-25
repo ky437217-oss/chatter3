@@ -92,6 +92,7 @@ service cloud.firestore {
              data.status in ['sent', 'delivered', 'read'] &&
              (!('attachmentName' in data) || data.attachmentName == null || (data.attachmentName is string && data.attachmentName.size() <= 120)) &&
              (!('attachmentUri' in data) || isSafeUrl(data.attachmentUri)) &&
+             (!('attachmentDataBase64' in data) || data.attachmentDataBase64 == null || (data.attachmentDataBase64 is string && data.attachmentDataBase64.size() <= 350000)) &&
              (!('voiceDurationSec' in data) || data.voiceDurationSec == null || (data.voiceDurationSec is int && data.voiceDurationSec >= 0 && data.voiceDurationSec <= 3600)) &&
              (!('replyToId' in data) || data.replyToId == null || (data.replyToId is string && data.replyToId.size() <= 128)) &&
              (!('replyToText' in data) || data.replyToText == null || (data.replyToText is string && data.replyToText.size() <= 240)) &&
@@ -327,7 +328,7 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'conversationId', 'senderId', 'senderName', 'memberUids',
-                           'text', 'type', 'status', 'attachmentName', 'attachmentUri', 'voiceDurationSec',
+                           'text', 'type', 'status', 'attachmentName', 'attachmentUri', 'attachmentDataBase64', 'voiceDurationSec',
                            'replyToId', 'replyToText', 'replyToSender',
                            'reactions', 'starredBy', 'deleted', 'createdAt', 'updatedAt'
                          ]) &&
@@ -452,6 +453,59 @@ service cloud.firestore {
                        isValidCallRoom(incoming());
 
       allow delete: if isSignedIn() && isValidId(callId) && request.auth.uid in existing().memberUids;
+
+      // WebRTC SDP Offer / Answer signals (/callRooms/{callId}/signals/{signalId})
+      match /signals/{signalId} {
+        allow get, list: if isSignedIn() &&
+                              isValidId(callId) &&
+                              exists(/databases/$(database)/documents/callRooms/$(callId)) &&
+                              request.auth.uid in get(/databases/$(database)/documents/callRooms/$(callId)).data.memberUids;
+
+        allow create, update: if isSignedIn() &&
+                                 isValidId(callId) &&
+                                 signalId in ['offer', 'answer'] &&
+                                 exists(/databases/$(database)/documents/callRooms/$(callId)) &&
+                                 request.auth.uid in get(/databases/$(database)/documents/callRooms/$(callId)).data.memberUids &&
+                                 incoming().keys().hasAll(['type', 'sdp', 'senderId', 'updatedAt']) &&
+                                 incoming().keys().hasOnly(['type', 'sdp', 'senderId', 'updatedAt']) &&
+                                 incoming().type == signalId &&
+                                 incoming().senderId == request.auth.uid &&
+                                 incoming().sdp is string && incoming().sdp.size() >= 1 && incoming().sdp.size() <= 65000 &&
+                                 incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+        allow delete: if isSignedIn() &&
+                         isValidId(callId) &&
+                         exists(/databases/$(database)/documents/callRooms/$(callId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/callRooms/$(callId)).data.memberUids;
+      }
+
+      // WebRTC ICE candidates (/callRooms/{callId}/candidates/{candidateId})
+      match /candidates/{candidateId} {
+        allow get, list: if isSignedIn() &&
+                              isValidId(callId) &&
+                              exists(/databases/$(database)/documents/callRooms/$(callId)) &&
+                              request.auth.uid in get(/databases/$(database)/documents/callRooms/$(callId)).data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(callId) &&
+                         isValidId(candidateId) &&
+                         exists(/databases/$(database)/documents/callRooms/$(callId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/callRooms/$(callId)).data.memberUids &&
+                         incoming().keys().hasAll(['senderId', 'sdpMid', 'sdpMLineIndex', 'candidate', 'createdAt']) &&
+                         incoming().keys().hasOnly(['senderId', 'sdpMid', 'sdpMLineIndex', 'candidate', 'createdAt']) &&
+                         incoming().senderId == request.auth.uid &&
+                         incoming().sdpMid is string && incoming().sdpMid.size() <= 64 &&
+                         incoming().sdpMLineIndex is int && incoming().sdpMLineIndex >= 0 && incoming().sdpMLineIndex <= 32 &&
+                         incoming().candidate is string && incoming().candidate.size() >= 1 && incoming().candidate.size() <= 2048 &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() &&
+                         isValidId(callId) &&
+                         exists(/databases/$(database)/documents/callRooms/$(callId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/callRooms/$(callId)).data.memberUids;
+      }
     }
   }
 }

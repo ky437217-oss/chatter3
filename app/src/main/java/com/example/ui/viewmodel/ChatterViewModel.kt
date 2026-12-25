@@ -290,7 +290,8 @@ class ChatterViewModel(
         type: String = "text",
         attachmentName: String? = null,
         attachmentUri: String? = null,
-        voiceDurationSec: Long? = null
+        voiceDurationSec: Long? = null,
+        attachmentDataBase64: String? = null
     ) {
         when (val limit = SecurityGuard.checkRateLimit(SecurityGuard.Action.SEND_MESSAGE)) {
             is SecurityGuard.RateLimitResult.Limited -> {
@@ -308,6 +309,7 @@ class ChatterViewModel(
                 type = type,
                 attachmentName = attachmentName,
                 attachmentUri = attachmentUri,
+                attachmentDataBase64 = attachmentDataBase64,
                 voiceDurationSec = voiceDurationSec,
                 replyTo = reply
             ).onSuccess {

@@ -314,4 +314,108 @@ class ChatterContactsCallsRepo(
             Result.failure(e)
         }
     }
+
+    // --- WebRTC Signaling (/callRooms/{callId}/signals & /candidates) ---
+
+    suspend fun sendCallSignal(callRoomId: String, type: String, sdp: String): Result<Unit> {
+        val safeType = if (type == "answer") "answer" else "offer"
+        return try {
+            val uid = requireUserId()
+            val payload = mapOf(
+                "type" to safeType,
+                "sdp" to sdp.take(65_000),
+                "senderId" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("callRooms").document(callRoomId)
+                .collection("signals").document(safeType)
+                .set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "callRooms/$callRoomId/signals/$safeType")
+            Result.failure(e)
+        }
+    }
+
+    fun observeCallSignals(callRoomId: String, userId: String): Flow<CallSignalPayload> = flow {
+        val uid = auth.currentUser?.uid ?: return@flow
+        if (uid != userId) return@flow
+        emitAll(
+            db.collection("callRooms").document(callRoomId)
+                .collection("signals")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        val type = doc.getString("type").orEmpty()
+                        val sdp = doc.getString("sdp").orEmpty()
+                        val senderId = doc.getString("senderId").orEmpty()
+                        if (type.isNotBlank() && sdp.isNotBlank() && senderId != uid) {
+                            CallSignalPayload(type = type, sdp = sdp, senderId = senderId)
+                        } else null
+                    }
+                }
+                .map { list -> list }
+                .let { listFlow ->
+                    flow {
+                        listFlow.collect { list ->
+                            list.forEach { emit(it) }
+                        }
+                    }
+                }
+        )
+    }
+
+    suspend fun addIceCandidate(
+        callRoomId: String,
+        sdpMid: String,
+        sdpMLineIndex: Int,
+        candidate: String
+    ): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            val payload = mapOf(
+                "senderId" to uid,
+                "sdpMid" to sdpMid.take(64),
+                "sdpMLineIndex" to sdpMLineIndex,
+                "candidate" to candidate.take(2_048),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("callRooms").document(callRoomId)
+                .collection("candidates").document()
+                .set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "callRooms/$callRoomId/candidates")
+            Result.failure(e)
+        }
+    }
+
+    fun observeIceCandidates(callRoomId: String, userId: String): Flow<List<IceCandidatePayload>> = flow {
+        val uid = auth.currentUser?.uid ?: return@flow
+        if (uid != userId) return@flow
+        emitAll(
+            db.collection("callRooms").document(callRoomId)
+                .collection("candidates")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        val senderId = doc.getString("senderId").orEmpty()
+                        val candidate = doc.getString("candidate").orEmpty()
+                        if (senderId.isNotBlank() && candidate.isNotBlank() && senderId != uid) {
+                            IceCandidatePayload(
+                                id = doc.id,
+                                senderId = senderId,
+                                sdpMid = doc.getString("sdpMid").orEmpty(),
+                                sdpMLineIndex = (doc.getLong("sdpMLineIndex") ?: 0L).toInt(),
+                                candidate = candidate
+                            )
+                        } else null
+                    }
+                }
+        )
+    }
 }

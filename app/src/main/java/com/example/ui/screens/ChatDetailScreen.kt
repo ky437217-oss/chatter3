@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -60,6 +63,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Mood
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
@@ -86,7 +90,9 @@ import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -95,6 +101,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -109,14 +116,21 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.Conversation
 import com.example.data.DirectoryEntry
+import com.example.data.MAX_VOICE_NOTE_SECONDS
+import com.example.data.MediaPayloadHelper
 import com.example.data.Message
+import com.example.data.RecordedVoiceNote
 import com.example.data.RewriteTone
 import com.example.data.ThreadCatchUp
 import com.example.data.UiState
+import com.example.data.VoiceNotePlayer
+import com.example.data.VoiceNoteRecorder
 import com.example.ui.components.AvatarCircle
 import com.example.ui.components.ErrorStatePane
 import com.example.ui.components.LoadingCenter
@@ -149,7 +163,14 @@ fun ChatDetailScreen(
     onInChatSearchChange: (String) -> Unit,
     onBack: () -> Unit,
     onOpenInfo: () -> Unit,
-    onSendMessage: (text: String, type: String, attachmentName: String?, attachmentUri: String?, voiceDurationSec: Long?) -> Unit,
+    onSendMessage: (
+        text: String,
+        type: String,
+        attachmentName: String?,
+        attachmentUri: String?,
+        voiceDurationSec: Long?,
+        attachmentDataBase64: String?
+    ) -> Unit,
     onReplySelect: (Message?) -> Unit,
     onToggleReaction: (Message, String) -> Unit,
     onToggleStar: (Message) -> Unit,
@@ -184,12 +205,25 @@ fun ChatDetailScreen(
     var showRewriteBar by remember { mutableStateOf(false) }
     var showQuickMediaCaption by remember { mutableStateOf<Uri?>(null) }
     var mediaCaption by remember { mutableStateOf("") }
+    var isCompressingPhoto by remember { mutableStateOf(false) }
+    var photoError by remember { mutableStateOf<String?>(null) }
+    var viewingPhotoMessage by remember { mutableStateOf<Message?>(null) }
+
+    val voicePlayer = remember(context) { VoiceNotePlayer(context.applicationContext) }
+    var playingMessageId by remember { mutableStateOf<String?>(null) }
+    DisposableEffect(voicePlayer) {
+        onDispose {
+            voicePlayer.stop()
+            playingMessageId = null
+        }
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
             mediaCaption = ""
+            photoError = null
             showQuickMediaCaption = uri
         }
     }
@@ -297,13 +331,13 @@ fun ChatDetailScreen(
                     if (conversation.type != "self") {
                         IconButton(onClick = {
                             onLogCall("video")
-                            onSendMessage("Started a video call invite", "call", null, null, null)
+                            onSendMessage("Started a video call invite", "call", null, null, null, null)
                         }) {
                             Icon(Icons.Rounded.Videocam, contentDescription = "Video call invite")
                         }
                         IconButton(onClick = {
                             onLogCall("voice")
-                            onSendMessage("Started a voice call invite", "call", null, null, null)
+                            onSendMessage("Started a voice call invite", "call", null, null, null, null)
                         }) {
                             Icon(Icons.Rounded.Call, contentDescription = "Voice call invite")
                         }
@@ -422,13 +456,16 @@ fun ChatDetailScreen(
                                         Surface(
                                             color = MaterialTheme.colorScheme.primaryContainer,
                                             shape = RoundedCornerShape(20.dp),
-                                            modifier = Modifier.clickable {
-                                                if (conversation.type == "self") {
-                                                    draft = "$starter "
-                                                } else {
-                                                    onSendMessage(starter, "text", null, null, null)
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .heightIn(min = 40.dp)
+                                                .clickable {
+                                                    if (conversation.type == "self") {
+                                                        draft = "$starter "
+                                                    } else {
+                                                        onSendMessage(starter, "text", null, null, null, null)
+                                                    }
                                                 }
-                                            }
                                         ) {
                                             Text(
                                                 text = starter,
@@ -467,8 +504,34 @@ fun ChatDetailScreen(
                                     isMine = isMine,
                                     showSenderLabel = showSenderLabel,
                                     currentUserId = currentUserId,
+                                    isPlayingVoice = playingMessageId == message.id,
+                                    onToggleVoicePlay = {
+                                        val audioData = message.attachmentDataBase64
+                                        if (audioData.isNullOrBlank()) {
+                                            onNotify("This older voice note has no audio data.")
+                                        } else {
+                                            voicePlayer.toggle(
+                                                messageId = message.id,
+                                                base64Audio = audioData,
+                                                onStarted = { playingMessageId = message.id },
+                                                onCompleted = {
+                                                    if (playingMessageId == message.id) playingMessageId = null
+                                                },
+                                                onError = { err ->
+                                                    if (playingMessageId == message.id) playingMessageId = null
+                                                    onNotify(err)
+                                                }
+                                            )
+                                        }
+                                    },
                                     onLongClick = { selectedMessage = message },
-                                    onClick = { selectedMessage = message }
+                                    onClick = {
+                                        if (message.type == "image" && !message.deleted) {
+                                            viewingPhotoMessage = message
+                                        } else {
+                                            selectedMessage = message
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -609,10 +672,12 @@ fun ChatDetailScreen(
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer,
                             shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier.clickable {
-                                draft = suggestion
-                                onClearSmartReplies()
-                            }
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable {
+                                    draft = suggestion
+                                    onClearSmartReplies()
+                                }
                         ) {
                             Text(
                                 text = suggestion,
@@ -669,7 +734,8 @@ fun ChatDetailScreen(
                         EMOJI_SHORTCUTS.forEach { emoji ->
                             Box(
                                 modifier = Modifier
-                                    .size(40.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .clickable {
                                         if (draft.length + emoji.length <= 2000) {
@@ -757,7 +823,7 @@ fun ChatDetailScreen(
                                     val outgoing = draft
                                     draft = ""
                                     showEmojiBar = false
-                                    onSendMessage(outgoing, "text", null, null, null)
+                                    onSendMessage(outgoing, "text", null, null, null, null)
                                 } else {
                                     showVoiceRecorder = true
                                 }
@@ -876,7 +942,12 @@ fun ChatDetailScreen(
     // Photo Picker Caption Dialog
     showQuickMediaCaption?.let { uri ->
         AlertDialog(
-            onDismissRequest = { showQuickMediaCaption = null },
+            onDismissRequest = {
+                if (!isCompressingPhoto) {
+                    showQuickMediaCaption = null
+                    photoError = null
+                }
+            },
             title = { Text("Send photo") },
             text = {
                 Column {
@@ -895,48 +966,182 @@ fun ChatDetailScreen(
                         onValueChange = { if (it.length <= 300) mediaCaption = it },
                         placeholder = { Text("Add a caption...") },
                         singleLine = true,
+                        enabled = !isCompressingPhoto,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Selected via Android Photo Picker (stored locally on this device).",
+                        text = if (isCompressingPhoto) "Compressing photo for fast transfer…"
+                        else "Compressed & sent securely via Chatter.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    photoError?.let { err ->
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    val fileLabel = uri.lastPathSegment?.take(80) ?: "photo.jpg"
-                    onSendMessage(
-                        mediaCaption.ifBlank { "Shared a photo" },
-                        "image",
-                        fileLabel,
-                        uri.toString().take(500),
-                        null
-                    )
-                    showQuickMediaCaption = null
-                }) {
-                    Text("Send")
+                Button(
+                    enabled = !isCompressingPhoto,
+                    onClick = {
+                        isCompressingPhoto = true
+                        photoError = null
+                        val fileLabel = uri.lastPathSegment?.take(80) ?: "photo.jpg"
+                        val captionText = mediaCaption.ifBlank { "Shared a photo" }
+                        scope.launch {
+                            val encoded = MediaPayloadHelper.compressPhotoToBase64(context, uri)
+                            isCompressingPhoto = false
+                            if (encoded == null) {
+                                photoError = "Could not compress this image. Try a smaller photo."
+                            } else {
+                                onSendMessage(
+                                    captionText,
+                                    "image",
+                                    fileLabel,
+                                    uri.toString().take(500),
+                                    null,
+                                    encoded
+                                )
+                                showQuickMediaCaption = null
+                                photoError = null
+                            }
+                        }
+                    }
+                ) {
+                    if (isCompressingPhoto) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Sending…")
+                    } else {
+                        Text("Send")
+                    }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showQuickMediaCaption = null }) {
+                TextButton(
+                    enabled = !isCompressingPhoto,
+                    onClick = {
+                        showQuickMediaCaption = null
+                        photoError = null
+                    }
+                ) {
                     Text("Cancel")
                 }
             }
         )
     }
 
-    // Voice Note Timer Sheet
+    // Real AAC Voice Note Recorder Dialog
     if (showVoiceRecorder) {
         VoiceNoteComposerDialog(
             onDismiss = { showVoiceRecorder = false },
-            onSendVoice = { seconds ->
-                onSendMessage("Voice note", "voice", "voice_note.m4a", null, seconds)
+            onSendVoice = { note ->
+                onSendMessage(
+                    "Voice note",
+                    "voice",
+                    "voice_note.m4a",
+                    null,
+                    note.durationSec,
+                    note.base64Data
+                )
                 showVoiceRecorder = false
             }
         )
+    }
+
+    // Full-screen Photo Lightbox Viewer
+    viewingPhotoMessage?.let { photoMsg ->
+        val photoBytes = remember(photoMsg.attachmentDataBase64) {
+            MediaPayloadHelper.decodeBase64Bytes(photoMsg.attachmentDataBase64)
+        }
+        val photoModel: Any? = photoBytes ?: photoMsg.attachmentUri?.takeIf { it.isNotBlank() }
+        Dialog(
+            onDismissRequest = { viewingPhotoMessage = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.96f))
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .navigationBarsPadding()
+            ) {
+                if (photoModel != null) {
+                    AsyncImage(
+                        model = photoModel,
+                        contentDescription = photoMsg.attachmentName ?: "Full-screen photo",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(vertical = 64.dp)
+                    )
+                } else {
+                    Text(
+                        text = "Photo preview unavailable.",
+                        color = Color.White.copy(alpha = 0.8f),
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text(
+                            text = if (photoMsg.senderId == currentUserId) "You" else photoMsg.senderName,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = formatClockTime(photoMsg.createdAt),
+                            color = Color.White.copy(alpha = 0.7f),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    IconButton(
+                        onClick = { viewingPhotoMessage = null },
+                        modifier = Modifier.testTag("photo_viewer_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close photo",
+                            tint = Color.White
+                        )
+                    }
+                }
+                if (photoMsg.text.isNotBlank() && photoMsg.text != "Shared a photo") {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 20.dp, vertical = 18.dp)
+                    ) {
+                        Text(
+                            text = photoMsg.text,
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 
     // AI Catch-Up Summary Bottom Sheet
@@ -1098,6 +1303,8 @@ private fun MessageBubble(
     isMine: Boolean,
     showSenderLabel: Boolean,
     currentUserId: String,
+    isPlayingVoice: Boolean,
+    onToggleVoicePlay: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -1181,14 +1388,18 @@ private fun MessageBubble(
                         )
                     }
                     message.type == "image" -> {
-                        if (!message.attachmentUri.isNullOrBlank()) {
+                        val imageBytes = remember(message.attachmentDataBase64) {
+                            MediaPayloadHelper.decodeBase64Bytes(message.attachmentDataBase64)
+                        }
+                        val imageModel: Any? = imageBytes ?: message.attachmentUri?.takeIf { it.isNotBlank() }
+                        if (imageModel != null) {
                             AsyncImage(
-                                model = message.attachmentUri,
+                                model = imageModel,
                                 contentDescription = message.attachmentName ?: "Photo attachment",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(170.dp)
+                                    .height(180.dp)
                                     .clip(RoundedCornerShape(10.dp))
                             )
                             Spacer(modifier = Modifier.height(6.dp))
@@ -1200,37 +1411,58 @@ private fun MessageBubble(
                         )
                     }
                     message.type == "voice" -> {
+                        val hasAudio = !message.attachmentDataBase64.isNullOrBlank()
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(vertical = 2.dp)
                         ) {
-                            Box(
+                            IconButton(
+                                onClick = onToggleVoicePlay,
                                 modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
-                                contentAlignment = Alignment.Center
+                                    .size(48.dp)
+                                    .testTag("voice_play_button_${message.id}")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = "Voice note",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (hasAudio) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPlayingVoice) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (isPlayingVoice) "Pause voice note" else "Play voice note",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
                             Icon(
                                 imageVector = Icons.Rounded.GraphicEq,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = if (isPlayingVoice) ReplyAccentCoral else MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(26.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = formatDuration(message.voiceDurationSec ?: 0L),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = textColor
-                            )
+                            Column {
+                                Text(
+                                    text = formatDuration(message.voiceDurationSec ?: 0L),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = textColor
+                                )
+                                Text(
+                                    text = when {
+                                        isPlayingVoice -> "Playing…"
+                                        hasAudio -> "Voice note"
+                                        else -> "No audio data"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.chatMeta
+                                )
+                            }
                         }
                     }
                     message.type == "call" -> {
@@ -1313,20 +1545,96 @@ private fun MessageBubble(
 @Composable
 private fun VoiceNoteComposerDialog(
     onDismiss: () -> Unit,
-    onSendVoice: (Long) -> Unit
+    onSendVoice: (RecordedVoiceNote) -> Unit
 ) {
-    var elapsedSec by remember { mutableLongStateOf(0L) }
-    var active by remember { mutableStateOf(true) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val recorder = remember(context) { VoiceNoteRecorder(context.applicationContext) }
 
-    LaunchedEffect(active) {
-        while (active && elapsedSec < 600L) {
-            delay(1000L)
-            elapsedSec += 1L
+    var hasMicPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var isRecording by remember { mutableStateOf(false) }
+    var isEncoding by remember { mutableStateOf(false) }
+    var elapsedSec by remember { mutableLongStateOf(0L) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    val startRecording: () -> Unit = {
+        errorText = null
+        val res = recorder.start()
+        if (res.isSuccess) {
+            elapsedSec = 0L
+            isRecording = true
+        } else {
+            isRecording = false
+            errorText = "Could not start microphone. Check mic access and try again."
+        }
+    }
+
+    val stopAndSend: () -> Unit = {
+        if (!isEncoding && isRecording) {
+            isRecording = false
+            isEncoding = true
+            errorText = null
+            scope.launch {
+                val res = recorder.stopAndEncode()
+                isEncoding = false
+                res.onSuccess { note ->
+                    onSendVoice(note)
+                }.onFailure { err ->
+                    errorText = err.localizedMessage ?: "Recording failed. Please try again."
+                }
+            }
+        }
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasMicPermission = granted
+        if (granted) {
+            startRecording()
+        } else {
+            errorText = "Microphone permission is required to record voice notes."
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (hasMicPermission) {
+            startRecording()
+        } else {
+            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    LaunchedEffect(isRecording) {
+        if (isRecording) {
+            while (isRecording && elapsedSec < MAX_VOICE_NOTE_SECONDS) {
+                delay(1_000L)
+                elapsedSec += 1L
+            }
+            if (isRecording && elapsedSec >= MAX_VOICE_NOTE_SECONDS) {
+                stopAndSend()
+            }
+        }
+    }
+
+    DisposableEffect(recorder) {
+        onDispose {
+            recorder.stopAndDiscard()
         }
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (!isEncoding) {
+                recorder.stopAndDiscard()
+                onDismiss()
+            }
+        },
         title = { Text("Voice note") },
         text = {
             Column(
@@ -1335,16 +1643,22 @@ private fun VoiceNoteComposerDialog(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(64.dp)
+                    color = if (isRecording) MaterialTheme.colorScheme.errorContainer
+                    else MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(68.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Mic,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(32.dp)
-                        )
+                        if (isEncoding) {
+                            CircularProgressIndicator(strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = null,
+                                tint = if (isRecording) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(12.dp))
@@ -1355,25 +1669,46 @@ private fun VoiceNoteComposerDialog(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Timer card only (audio upload requires Firebase Storage).",
+                    text = when {
+                        isEncoding -> "Encoding voice note…"
+                        isRecording -> "Recording live audio (max ${MAX_VOICE_NOTE_SECONDS}s)…"
+                        !hasMicPermission -> "Tap Allow mic to start recording."
+                        else -> "Ready to record."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                errorText?.let { err ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
             }
         },
         confirmButton = {
-            Button(onClick = {
-                active = false
-                onSendVoice(elapsedSec.coerceAtLeast(1L))
-            }) {
-                Text("Send note")
+            when {
+                !hasMicPermission -> Button(onClick = { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) }) {
+                    Text("Allow mic")
+                }
+                isRecording -> Button(enabled = !isEncoding, onClick = stopAndSend) {
+                    Text("Send note")
+                }
+                else -> Button(enabled = !isEncoding, onClick = startRecording) {
+                    Text("Record again")
+                }
             }
         },
         dismissButton = {
-            TextButton(onClick = {
-                active = false
-                onDismiss()
-            }) {
+            TextButton(
+                enabled = !isEncoding,
+                onClick = {
+                    recorder.stopAndDiscard()
+                    onDismiss()
+                }
+            ) {
                 Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("Cancel")

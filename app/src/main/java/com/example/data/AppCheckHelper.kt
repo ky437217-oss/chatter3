@@ -74,7 +74,24 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         val siteKey = resolveValidRecaptchaSiteKey(context)
         val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)?.takeIf { it.isNotBlank() }
         val metaPrefs = context.getSharedPreferences(META_PREFS_NAME, Context.MODE_PRIVATE)
-        val hasSavedInjectedToken = metaPrefs.getBoolean(META_DEBUG_TOKEN_INJECTED, false)
+        val persistenceKey = FirebaseApp.getInstance().persistenceKey
+        val debugPrefs = if (BuildConfig.DEBUG) {
+            context.getSharedPreferences(
+                "$DEBUG_STORE_PREFIX$persistenceKey",
+                Context.MODE_PRIVATE
+            )
+        } else null
+        val hasSavedInjectedToken = if (BuildConfig.DEBUG && debugPrefs != null) {
+            val metaMarkedInjected = metaPrefs.getBoolean(META_DEBUG_TOKEN_INJECTED, false)
+            val hasPersistedDebugSecret = !debugPrefs.getString(DEBUG_SECRET_KEY, null).isNullOrBlank()
+            if (metaMarkedInjected && !hasPersistedDebugSecret && debugToken == null) {
+                metaPrefs.edit().putBoolean(META_DEBUG_TOKEN_INJECTED, false).commit()
+                Log.w(TAG, "Cleared stale debug_token_injected flag because debug secret store was empty.")
+            }
+            metaMarkedInjected && hasPersistedDebugSecret
+        } else {
+            false
+        }
 
         val mode = resolveAppCheckProviderMode(
             isDebugBuild = BuildConfig.DEBUG,
@@ -85,16 +102,11 @@ fun configureAppCheck(context: Context, intent: Intent?) {
 
         when (mode) {
             AppCheckProviderMode.DEBUG_INJECTED -> {
-                val persistenceKey = FirebaseApp.getInstance().persistenceKey
-                val prefs = context.getSharedPreferences(
-                    "$DEBUG_STORE_PREFIX$persistenceKey",
-                    Context.MODE_PRIVATE
-                )
                 // Synchronous commit() is required so the secret is stored before
                 // DebugAppCheckProviderFactory reads it.
-                prefs.edit()
-                    .putString(DEBUG_SECRET_KEY, debugToken)
-                    .commit()
+                debugPrefs?.edit()
+                    ?.putString(DEBUG_SECRET_KEY, debugToken)
+                    ?.commit()
                 metaPrefs.edit()
                     .putBoolean(META_DEBUG_TOKEN_INJECTED, true)
                     .commit()

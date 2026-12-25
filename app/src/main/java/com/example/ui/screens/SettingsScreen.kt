@@ -61,7 +61,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
+import com.example.data.AppCheckState
 import com.example.data.DeviceSecuritySnapshot
 import com.example.data.NotificationPreferences
 import com.example.data.UserProfile
@@ -405,7 +407,7 @@ fun SettingsScreen(
                         SecurityStatusRow("HTTPS-only network policy", securitySnapshot.httpsOnly)
                         SecurityStatusRow("Auto-backup disabled", securitySnapshot.backupDisabled)
                         SecurityStatusRow("Overlay & tapjacking guard", securitySnapshot.tapjackingProtected)
-                        SecurityStatusRow("App Check attestation wired", securitySnapshot.appCheckConfigured)
+                        SecurityStatusRow("App Check (${AppCheckState.activeProviderName})", securitySnapshot.appCheckConfigured)
                         SecurityStatusRow("App lock (fingerprint / PIN)", securitySnapshot.appLockEnabled)
                         SecurityStatusRow("Device screen lock configured", securitySnapshot.deviceLockConfigured)
                         SecurityStatusRow("Android Keystore AES-256 ready", securitySnapshot.keystoreAvailable)
@@ -481,6 +483,15 @@ fun SettingsScreen(
                 modifier = Modifier
                     .clickable { showSignOutConfirm = true }
                     .testTag("settings_sign_out_row")
+            )
+
+            Text(
+                text = "Chatter v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(top = 8.dp, bottom = 28.dp)
             )
         }
     }
